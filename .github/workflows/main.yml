@@ -1,0 +1,557 @@
+name: Build Updater NoUpgrade LSPosed API102
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      KEYSTORE_FILE: /home/runner/.keystore/updaterblock.jks
+      KEYSTORE_PASS: updaterblock123
+      KEYSTORE_ALIAS: updaterblock
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Prepare keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          mkdir -p "$(dirname "$KEYSTORE_FILE")"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+            echo "keystore: decoded from KEYSTORE_B64"
+          else
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
+              -alias "$KEYSTORE_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASS" -keypass "$KEYSTORE_PASS" \
+              -dname "CN=UpdaterBlock,OU=Dev,O=Local,L=City,ST=State,C=CN"
+            echo "keystore: generated (signature changes between runs!)"
+          fi
+
+      - name: Set version
+        run: |
+          echo "VERSION_CODE=${{ github.run_number }}" >> $GITHUB_ENV
+          echo "VERSION_NAME=1.0.${{ github.run_number }}" >> $GITHUB_ENV
+
+      - name: Create project skeleton
+        run: |
+          mkdir -p gradle/wrapper
+          mkdir -p app/src/main/java/com/example/updaterblock
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/resources/META-INF/xposed
+
+      - name: Gradle wrapper
+        run: |
+          curl -sL "https://raw.githubusercontent.com/gradle/gradle/v9.5.0/gradle/wrapper/gradle-wrapper.jar" -o gradle/wrapper/gradle-wrapper.jar
+          cat > gradlew << 'GEOF'
+          #!/bin/sh
+          APP_HOME=`dirname "$0"`
+          APP_HOME=`cd "$APP_HOME" && pwd`
+          CLASSPATH=$APP_HOME/gradle/wrapper/gradle-wrapper.jar
+          exec java -classpath "$CLASSPATH" org.gradle.wrapper.GradleWrapperMain "$@"
+          GEOF
+          chmod +x gradlew
+
+      - name: Build configs
+        run: |
+          # ==== [FILE] settings.gradle.kts ====
+          cat > settings.gradle.kts << 'S_EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "UpdaterNoUpgrade"
+          include(":app")
+          S_EOF
+
+          # ==== [FILE] build.gradle.kts ====
+          cat > build.gradle.kts << 'R_EOF'
+          plugins { id("com.android.application") version "9.3.0" apply false }
+          R_EOF
+
+          # ==== [FILE] gradle.properties ====
+          cat > gradle.properties << 'P_EOF'
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          P_EOF
+
+          # ==== [FILE] gradle/wrapper/gradle-wrapper.properties ====
+          cat > gradle/wrapper/gradle-wrapper.properties << 'W_EOF'
+          distributionBase=GRADLE_USER_HOME
+          distributionPath=wrapper/dists
+          distributionUrl=https://services.gradle.org/distributions/gradle-9.5.0-bin.zip
+          networkTimeout=10000
+          validateDistributionUrl=true
+          zipStoreBase=GRADLE_USER_HOME
+          zipStorePath=wrapper/dists
+          W_EOF
+
+      - name: app/build.gradle.kts
+        run: |
+          # ==== [FILE] app/build.gradle.kts ====
+          cat > app/build.gradle.kts << 'A_EOF'
+          plugins { id("com.android.application") }
+          android {
+              namespace = "com.example.updaterblock"
+              compileSdk = 37
+              defaultConfig {
+                  applicationId = "com.example.updaterblock"
+                  minSdk = 27
+                  targetSdk = 35
+                  versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
+                  versionName = System.getenv("VERSION_NAME") ?: "1.0"
+              }
+              signingConfigs {
+                  create("release") {
+                      storeFile = file(System.getenv("KEYSTORE_FILE") ?: "/home/runner/.keystore/updaterblock.jks")
+                      storePassword = System.getenv("KEYSTORE_PASS") ?: "updaterblock123"
+                      keyAlias = System.getenv("KEYSTORE_ALIAS") ?: "updaterblock"
+                      keyPassword = System.getenv("KEYSTORE_PASS") ?: "updaterblock123"
+                  }
+              }
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                      isShrinkResources = false
+                      signingConfig = signingConfigs.getByName("release")
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              lint {
+                  checkReleaseBuilds = false
+                  abortOnError = false
+              }
+          }
+          dependencies {
+              compileOnly("io.github.libxposed:api:102.0.0")
+          }
+          A_EOF
+
+      - name: AndroidManifest.xml
+        run: |
+          # ==== [FILE] app/src/main/AndroidManifest.xml ====
+          cat > app/src/main/AndroidManifest.xml << 'M_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:label="系统更新防升"
+                  android:description="@string/module_description"
+                  android:allowBackup="false"
+                  android:supportsRtl="true" />
+          </manifest>
+          M_EOF
+
+      - name: Resources
+        run: |
+          # ==== [FILE] app/src/main/res/values/strings.xml ====
+          cat > app/src/main/res/values/strings.xml << 'ST_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="module_description">只允许本机 UI 点击触发的下载/安装/重启；自动升级默认拦截。探针模式仅记录不拦截。</string>
+          </resources>
+          ST_EOF
+
+      - name: META-INF xposed entries
+        run: |
+          # ==== [FILE] META-INF/xposed/java_init.list ====
+          echo 'com.example.updaterblock.MainModule' > app/src/main/resources/META-INF/xposed/java_init.list
+
+          # ==== [FILE] META-INF/xposed/scope.list ====
+          cat > app/src/main/resources/META-INF/xposed/scope.list << 'SC_EOF'
+          com.android.updater
+          SC_EOF
+
+          # ==== [FILE] META-INF/xposed/module.prop ====
+          cat > app/src/main/resources/META-INF/xposed/module.prop << 'PR_EOF'
+          minApiVersion=102
+          targetApiVersion=102
+          staticScope=true
+          autoHotReload=false
+          exceptionMode=protective
+          PR_EOF
+"}]
+      - name: MainModule.java (part 1)
+        run: |
+          # ==== [FILE] app/src/main/java/com/example/updaterblock/MainModule.java ====
+          cat > app/src/main/java/com/example/updaterblock/MainModule.java << 'J_EOF'
+          package com.example.updaterblock;
+
+          import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.os.Binder;
+          import android.os.Process;
+          import android.os.SystemClock;
+          import android.provider.Settings;
+          import android.util.Log;
+
+          import java.lang.reflect.Field;
+          import java.lang.reflect.Method;
+
+          import io.github.libxposed.api.XposedInterface;
+          import io.github.libxposed.api.XposedModule;
+
+          /**
+           * updater-noupgrade: effect-level whitelist for com.android.updater 9.7.5.
+           * mode 0 = off, 1 = probe (log only), 2 = enforce.
+           * Read from Settings.Global "updater_noupgrade_mode" (default 1).
+           */
+          public class MainModule extends XposedModule {
+
+              private static final String TAG = "UpdaterBlock";
+              private static final String PKG = "com.android.updater";
+              private static final int MODE_PROBE = 1;
+              private static final int MODE_ENFORCE = 2;
+
+              private String myProcess = "";
+              private int nOk = 0;
+              private int nMiss = 0;
+
+              private static volatile int sMode = -1;
+              private static volatile long sModeAt = 0L;
+
+              private static volatile long sDlUntil = 0L;
+              private static volatile long sInUntil = 0L;
+              private static volatile long sRbUntil = 0L;
+              private static volatile String sDlId = null;
+              private static volatile String sInId = null;
+
+              @Override
+              public void onModuleLoaded(ModuleLoadedParam param) {
+                  myProcess = String.valueOf(param.getProcessName());
+                  info("[LIFECYCLE] process=" + myProcess);
+              }
+
+              @Override
+              public void onPackageReady(PackageReadyParam param) {
+                  String pkg = param.getPackageName();
+                  if (!PKG.equals(pkg)) return;
+                  if (!PKG.equals(myProcess)) {
+                      info("[SKIP] non-main process=" + myProcess);
+                      return;
+                  }
+                  try {
+                      ClassLoader cl = param.getClassLoader();
+                      Class<?> k = Class.forName("com.android.updater.K", false, cl);
+                      Class<?> infoCls = Class.forName("com.android.updater.UpdateInfo", false, cl);
+                      Class<?> cb = Class.forName("com.android.updater.q", false, cl);
+                      installEntry(k, infoCls, cb);
+                      installEffects(k, infoCls);
+                      info("[HOOK] summary ok=" + nOk + " miss=" + nMiss);
+                  } catch (Throwable t) {
+                      error("[FATAL] onPackageReady", t);
+                  }
+              }
+
+              private void installEntry(Class<?> k, Class<?> infoCls, Class<?> cb) {
+                  hookM(k, "P0", new Class[]{infoCls, int.class, cb}, "entry.P0", chain -> {
+                      Object self = chain.getThisObject();
+                      boolean local = isManualCall();
+                      int mode = mode(ctxOf(self));
+                      String id = idOf(arg(chain, 0));
+                      if (local) grantDl(id);
+                      if (mode >= MODE_PROBE) info("[ENTRY] P0 local=" + local + " id=" + id + " top=" + top(3));
+                      return chain.proceed();
+                  });
+
+                  hookM(k, "c1", new Class[]{cb, boolean.class}, "entry.c1", chain -> {
+                      Object self = chain.getThisObject();
+                      boolean local = isManualCall();
+                      int mode = mode(ctxOf(self));
+                      String id = idOf(field(self, "v"));
+                      if (local) grantIn(id);
+                      if (mode >= MODE_PROBE) info("[ENTRY] c1 local=" + local + " id=" + id + " top=" + top(3));
+                      return chain.proceed();
+                  });
+
+                  hookM(k, "e0", new Class[]{boolean.class}, "entry.e0", chain -> {
+                      Object self = chain.getThisObject();
+                      boolean local = isManualCall();
+                      int mode = mode(ctxOf(self));
+                      if (local) grantRb();
+                      if (mode >= MODE_PROBE) info("[ENTRY] e0 local=" + local + " top=" + top(3));
+                      return chain.proceed();
+                  });
+
+                  hookM(k, "Z0", new Class[]{String.class, String.class, cb, boolean.class}, "entry.Z0", chain -> {
+                      Object self = chain.getThisObject();
+                      boolean local = isManualCall();
+                      int mode = mode(ctxOf(self));
+                      if (mode == MODE_ENFORCE && !local) {
+                          warn("[BLOCK] Z0 external path=" + arg(chain, 0) + " top=" + top(6));
+                          return null;
+                      }
+                      if (local) grantIn(String.valueOf(arg(chain, 0)));
+                      if (mode >= MODE_PROBE) info("[ENTRY] Z0 local=" + local + " path=" + arg(chain, 0));
+                      return chain.proceed();
+                  });
+
+                  hookM(k, "T", new Class[]{cb, String.class, String.class, String.class, boolean.class}, "entry.T", chain -> {
+                      Object self = chain.getThisObject();
+                      boolean local = isManualCall();
+                      int mode = mode(ctxOf(self));
+                      if (mode == MODE_ENFORCE && !local) {
+                          warn("[BLOCK] T external path=" + arg(chain, 1) + " top=" + top(6));
+                          return null;
+                      }
+                      if (local) grantIn(String.valueOf(arg(chain, 1)));
+                      if (mode >= MODE_PROBE) info("[ENTRY] T local=" + local + " path=" + arg(chain, 1));
+                      return chain.proceed();
+                  });
+              }
+
+              private void installEffects(Class<?> k, Class<?> infoCls) {
+                  hookM(k, "F5", new Class[]{infoCls, int.class, boolean.class, boolean.class}, "effect.F5", chain -> {
+                      Object self = chain.getThisObject();
+                      int mode = mode(ctxOf(self));
+                      String id = idOf(arg(chain, 0));
+                      boolean allow = hasDl(id) || prefWlan(ctxOf(self));
+                      if (mode == MODE_ENFORCE && !allow) {
+                          warn("[BLOCK] F5 auto-download id=" + id + " top=" + top(8));
+                          return null;
+                      }
+                      if (mode >= MODE_PROBE) info("[PROBE] F5 allow=" + allow + " id=" + id + " top=" + top(8));
+                      return chain.proceed();
+                  });
+
+                  hookM(k, "R3", new Class[]{boolean.class, boolean.class}, "effect.R3", chain -> {
+                      Object self = chain.getThisObject();
+                      int mode = mode(ctxOf(self));
+                      boolean allow = hasIn();
+                      if (mode == MODE_ENFORCE && !allow) {
+                          warn("[BLOCK] R3 auto-install auto=" + arg(chain, 0) + " top=" + top(8));
+                          return null;
+                      }
+                      if (mode >= MODE_PROBE) info("[PROBE] R3 allow=" + allow + " auto=" + arg(chain, 0) + " top=" + top(8));
+                      return chain.proceed();
+                  });
+
+                  hookM(k, "F4", new Class[]{boolean.class, boolean.class, boolean.class}, "effect.F4", chain -> {
+                      Object self = chain.getThisObject();
+                      int mode = mode(ctxOf(self));
+                      boolean allow = hasRb();
+                      if (mode == MODE_ENFORCE && !allow) {
+                          warn("[BLOCK] F4 auto-reboot auto=" + arg(chain, 0) + " top=" + top(8));
+                          return null;
+                      }
+                      if (mode >= MODE_PROBE) info("[PROBE] F4 allow=" + allow + " auto=" + arg(chain, 0) + " top=" + top(8));
+                      return chain.proceed();
+                  });
+
+                  hookM(k, "O3", new Class[]{String.class, String.class, String.class, boolean.class}, "effect.O3", chain -> {
+                      Object self = chain.getThisObject();
+                      int mode = mode(ctxOf(self));
+                      boolean allow = hasIn();
+                      if (mode == MODE_ENFORCE && !allow) {
+                          warn("[BLOCK] O3 install path=" + arg(chain, 0) + " top=" + top(8));
+                          return null;
+                      }
+                      if (mode >= MODE_PROBE) info("[PROBE] O3 allow=" + allow + " path=" + arg(chain, 0) + " top=" + top(8));
+                      return chain.proceed();
+                  });
+
+                  hookM(k, "P3", new Class[]{String.class, String.class, String.class, boolean.class, boolean.class, boolean.class}, "effect.P3", chain -> {
+                      Object self = chain.getThisObject();
+                      int mode = mode(ctxOf(self));
+                      boolean allow = hasIn();
+                      if (mode == MODE_ENFORCE && !allow) {
+                          warn("[BLOCK] P3 install path=" + arg(chain, 0) + " top=" + top(8));
+                          return null;
+                      }
+                      if (mode >= MODE_PROBE) info("[PROBE] P3 allow=" + allow + " path=" + arg(chain, 0) + " top=" + top(8));
+                      return chain.proceed();
+                  });
+              }
+"}]
+              private void hookM(Class<?> c, String name, Class<?>[] sig, String id, XposedInterface.Hooker h) {
+                  try {
+                      Method m = c.getDeclaredMethod(name, sig);
+                      ((XposedInterface) this).hook(m)
+                              .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                              .intercept(h);
+                      nOk++;
+                      info("[HOOK] " + id + " installed");
+                  } catch (Throwable t) {
+                      nMiss++;
+                      warn("[HOOK] " + id + " MISS: " + t);
+                  }
+              }
+
+              private static Object arg(XposedInterface.Chain chain, int i) {
+                  try {
+                      Object[] a = chain.getArgs();
+                      return a != null && i >= 0 && i < a.length ? a[i] : null;
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private static Object field(Object o, String name) {
+                  if (o == null) return null;
+                  try {
+                      Field f = o.getClass().getDeclaredField(name);
+                      f.setAccessible(true);
+                      return f.get(o);
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private static String idOf(Object info) {
+                  if (info == null) return "null";
+                  Object js = field(info, "jsonString");
+                  if (js instanceof String && !((String) js).isEmpty()) {
+                      String s = (String) js;
+                      return "json:" + Integer.toHexString(s.hashCode()) + ":" + s.length();
+                  }
+                  return info.getClass().getSimpleName() + "@" + Integer.toHexString(System.identityHashCode(info));
+              }
+
+              private static Context ctxOf(Object kObj) {
+                  Object c = field(kObj, "j");
+                  return c instanceof Context ? (Context) c : null;
+              }
+
+              private static int mode(Context c) {
+                  long now = SystemClock.elapsedRealtime();
+                  if (sMode >= 0 && now - sModeAt < 3000L) return sMode;
+                  int v = MODE_PROBE;
+                  if (c != null) {
+                      try {
+                          v = Settings.Global.getInt(c.getContentResolver(), "updater_noupgrade_mode", MODE_PROBE);
+                      } catch (Throwable ignored) {
+                      }
+                  }
+                  sMode = v;
+                  sModeAt = now;
+                  return v;
+              }
+
+              private static boolean prefWlan(Context c) {
+                  if (c == null) return false;
+                  try {
+                      SharedPreferences p = c.getSharedPreferences("com.android.updater.UPDATER_PREF", 0);
+                      return p.getBoolean("download_in_wlan_this_time", false);
+                  } catch (Throwable t) {
+                      return false;
+                  }
+              }
+
+              private static void grantDl(String id) {
+                  sDlId = id;
+                  sDlUntil = SystemClock.elapsedRealtime() + 120000L;
+              }
+
+              private static void grantIn(String id) {
+                  sInId = id;
+                  sInUntil = SystemClock.elapsedRealtime() + 1800000L;
+              }
+
+              private static void grantRb() {
+                  sRbUntil = SystemClock.elapsedRealtime() + 90000L;
+              }
+
+              private static boolean hasDl(String id) {
+                  if (SystemClock.elapsedRealtime() > sDlUntil) return false;
+                  return sDlId == null || id == null || sDlId.equals(id);
+              }
+
+              private static boolean hasIn() {
+                  return SystemClock.elapsedRealtime() <= sInUntil;
+              }
+
+              private static boolean hasRb() {
+                  return SystemClock.elapsedRealtime() <= sRbUntil;
+              }
+
+              private boolean isManualCall() {
+                  int uid = -1;
+                  try {
+                      uid = Binder.getCallingUid();
+                  } catch (Throwable ignored) {
+                  }
+                  boolean tx = false;
+                  boolean ui = false;
+                  for (StackTraceElement e : new Throwable().getStackTrace()) {
+                      String cn = e.getClassName();
+                      String mn = e.getMethodName();
+                      if (("android.os.Binder".equals(cn) && "execTransact".equals(mn))
+                              || ("com.android.updater.r$a".equals(cn) && "onTransact".equals(mn))) {
+                          tx = true;
+                      }
+                      if (cn.startsWith("com.android.updater.M0")
+                              || "com.android.updater.UpdateActivity".equals(cn)
+                              || "com.android.updater.MainActivity".equals(cn)
+                              || "com.android.updater.NewVersionDialogActivity".equals(cn)
+                              || cn.startsWith("com.android.updater.cota.InstallApkSessionApi")) {
+                          ui = true;
+                      }
+                  }
+                  boolean self = uid == Process.myUid();
+                  boolean manual = self && (!tx || ui);
+                  if (!manual) {
+                      info("[PROBE] caller uid=" + uid + " self=" + self + " tx=" + tx + " ui=" + ui
+                              + " top=" + top(6));
+                  }
+                  return manual;
+              }
+
+              private static String top(int n) {
+                  StringBuilder sb = new StringBuilder();
+                  int added = 0;
+                  for (StackTraceElement e : new Throwable().getStackTrace()) {
+                      String cn = e.getClassName();
+                      if (cn.startsWith("com.example.updaterblock.")) continue;
+                      if (added >= n) break;
+                      if (added > 0) sb.append(" <- ");
+                      sb.append(cn).append('.').append(e.getMethodName()).append(':').append(e.getLineNumber());
+                      added++;
+                  }
+                  return sb.toString();
+              }
+
+              private void info(String s) {
+                  log(Log.INFO, TAG, s);
+              }
+
+              private void warn(String s) {
+                  log(Log.WARN, TAG, s);
+              }
+
+              private void error(String s, Throwable t) {
+                  log(Log.ERROR, TAG, s + (t == null ? "" : ": " + t));
+              }
+          }
+          J_EOF
+
+      - name: Build APK (release)
+        run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify META-INF entries
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk)
+          echo "APK: $APK"
+          unzip -l "$APK" | grep -E "META-INF/xposed" | head -10
+          unzip -p "$APK" META-INF/xposed/java_init.list || echo "!! java_init.list MISSING"
+          unzip -p "$APK" META-INF/xposed/scope.list || echo "!! scope.list MISSING"
+          unzip -p "$APK" META-INF/xposed/module.prop || echo "!! module.prop MISSING"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: UpdaterNoUpgrade-API102-v${{ github.run_number }}
+          path: app/build/outputs/apk/release/*.apk
+"}]
