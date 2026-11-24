@@ -147,7 +147,6 @@ jobs:
           cat > app/src/main/AndroidManifest.xml << 'M_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.WRITE_SETTINGS" />
               <application
                   android:label="系统更新防升"
                   android:description="@string/module_description"
@@ -188,7 +187,6 @@ jobs:
           import android.content.ClipboardManager;
           import android.content.Context;
           import android.content.Intent;
-          import android.net.Uri;
           import android.os.Bundle;
           import android.provider.Settings;
           import android.widget.Button;
@@ -207,7 +205,6 @@ jobs:
               private RadioGroup group;
               private CheckBox verbose;
               private TextView status;
-              private TextView perm;
               private TextView diag;
 
               @Override
@@ -226,10 +223,6 @@ jobs:
                   status = new TextView(this);
                   status.setTextSize(13);
                   root.addView(status);
-
-                  perm = new TextView(this);
-                  perm.setTextSize(13);
-                  root.addView(perm);
 
                   diag = new TextView(this);
                   diag.setTextSize(12);
@@ -250,18 +243,6 @@ jobs:
                   apply.setText("应用");
                   root.addView(apply);
                   apply.setOnClickListener(v -> apply());
-
-                  Button grant = new Button(this);
-                  grant.setText("授予“修改系统设置”权限");
-                  root.addView(grant);
-                  grant.setOnClickListener(v -> {
-                      try {
-                          startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                                  Uri.parse("package:" + getPackageName())));
-                      } catch (Throwable t) {
-                          startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS));
-                      }
-                  });
 
                   Button copy = new Button(this);
                   copy.setText("复制诊断信息");
@@ -288,20 +269,15 @@ jobs:
               }
 
               private void refresh() {
-                  boolean can = Settings.System.canWrite(this);
-                  perm.setText(can ? "权限：已授予" : "权限：未授予（必须先授权，否则无法保存）");
-                  int sm = sysInt("updater_noupgrade_mode");
                   int gm = globInt("updater_noupgrade_mode");
-                  int sv = sysInt("updater_noupgrade_verbose");
                   int gv = globInt("updater_noupgrade_verbose");
-                  int mode = gm >= 0 ? gm : (sm >= 0 ? sm : 1);
-                  int ver = gv >= 0 ? gv : (sv >= 0 ? sv : 0);
+                  int mode = gm >= 0 ? gm : 1;
+                  int ver = gv >= 0 ? gv : 0;
                   group.check(BASE_ID + (mode >= 0 && mode <= 2 ? mode : 1));
                   verbose.setChecked(ver != 0);
                   String hook = globString("updater_noupgrade_hook_status");
-                  status.setText("当前生效：mode=" + mode + " verbose=" + ver + "（来源：" + (gm >= 0 ? "Global" : "System") + "）");
-                  diag.setText("System: mode=" + sm + " verbose=" + sv
-                          + "\nGlobal: mode=" + gm + " verbose=" + gv
+                  status.setText("当前生效：mode=" + mode + " verbose=" + ver + "（Global）");
+                  diag.setText("Global: mode=" + gm + " verbose=" + gv
                           + "\nSecure: auto_download=" + secureInt("auto_download")
                           + " auto_update=" + secureInt("auto_update")
                           + "\nHook: " + (hook == null ? "(未收到 updater 启动状态)" : hook));
@@ -309,17 +285,9 @@ jobs:
 
               private String uiTitle() {
                   try {
-                      return "系统更新防升 · v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " · UI v7";
+                      return "系统更新防升 · v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " · UI v8";
                   } catch (Throwable t) {
-                      return "系统更新防升 · UI v7";
-                  }
-              }
-
-              private int sysInt(String key) {
-                  try {
-                      return Settings.System.getInt(getContentResolver(), key, -1);
-                  } catch (Throwable t) {
-                      return -1;
+                      return "系统更新防升 · UI v8";
                   }
               }
 
@@ -328,14 +296,6 @@ jobs:
                       return Settings.Global.getInt(getContentResolver(), key, -1);
                   } catch (Throwable t) {
                       return -1;
-                  }
-              }
-
-              private String sysString(String key) {
-                  try {
-                      return Settings.System.getString(getContentResolver(), key);
-                  } catch (Throwable t) {
-                      return null;
                   }
               }
 
@@ -356,26 +316,13 @@ jobs:
               }
 
               private void copyDiag() {
-                  String s = status.getText() + "\n" + perm.getText() + "\n" + diag.getText();
+                  String s = status.getText() + "\n" + diag.getText();
                   try {
                       ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                       cm.setPrimaryClip(ClipData.newPlainText("updaterblock", s));
                       Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
                   } catch (Throwable t) {
                       Toast.makeText(this, "复制失败：" + t, Toast.LENGTH_LONG).show();
-                  }
-              }
-
-              private int read(String key, int def) {
-                  try {
-                      int s = Settings.System.getInt(getContentResolver(), key, -1);
-                      if (s >= 0) return s;
-                  } catch (Throwable ignored) {
-                  }
-                  try {
-                      return Settings.Global.getInt(getContentResolver(), key, def);
-                  } catch (Throwable t) {
-                      return def;
                   }
               }
 
@@ -463,6 +410,7 @@ jobs:
               private static volatile int sVerbose = -1;
               private static volatile long sVerboseAt = 0L;
               private static BroadcastReceiver sCfgRx = null;
+              private static ClassLoader sHostCl = null;
 
               private static volatile long sDlUntil = 0L;
               private static volatile long sInUntil = 0L;
@@ -486,6 +434,7 @@ jobs:
                   }
                   try {
                       ClassLoader cl = param.getClassLoader();
+                      sHostCl = cl;
                       Class<?> k = Class.forName("com.android.updater.K", false, cl);
                       Class<?> infoCls = Class.forName("com.android.updater.UpdateInfo", false, cl);
                       Class<?> cb = Class.forName("com.android.updater.q", false, cl);
@@ -722,6 +671,27 @@ jobs:
                           }
                           return r;
                       });
+
+                      try {
+                          Class<?> fa = Class.forName("com.android.updater.F$a", false, cl);
+                          for (Method m : fa.getDeclaredMethods()) {
+                              if ("onServiceConnected".equals(m.getName()) && m.getParameterCount() == 2) {
+                                  hookM(fa, m.getName(), m.getParameterTypes(), "ui.svcConnected", chain -> {
+                                      Object r = chain.proceed();
+                                      Object self = chain.getThisObject();
+                                      Object f = field(self, "a");
+                                      Object v0 = f == null ? null : field(f, "V0");
+                                      if (mode(ctxOfPref(v0)) == MODE_ENFORCE) {
+                                          lockAutoUpdate(v0);
+                                      }
+                                      return r;
+                                  });
+                                  break;
+                              }
+                          }
+                      } catch (Throwable t) {
+                          warn("[UI] F$a hook failed: " + t);
+                      }
                   } catch (Throwable t) {
                       error("[FATAL] installUi", t);
                   }
@@ -733,14 +703,36 @@ jobs:
                       return;
                   }
                   callQuiet(pref, "setChecked", new Class[]{boolean.class}, false);
-                  boolean enabled = callQuiet(pref, "setEnabled", new Class[]{boolean.class}, false)
-                          || callQuiet(pref, "L0", new Class[]{boolean.class}, false);
+                  callQuiet(pref, "setEnabled", new Class[]{boolean.class}, false);
                   callQuiet(pref, "setSelectable", new Class[]{boolean.class}, false);
                   callQuiet(pref, "setPersistent", new Class[]{boolean.class}, false);
-                  if (enabled) {
-                      info("[UI] auto_download switch locked (off/disabled)");
-                  } else {
-                      warn("[UI] lock failed: no setEnabled/L0");
+                  installNoopListener(pref);
+                  info("[UI] auto_download switch visible + locked");
+              }
+
+              private void installNoopListener(Object pref) {
+                  if (pref == null || sHostCl == null) return;
+                  try {
+                      Class<?> cif = Class.forName("androidx.preference.Preference$c", false, sHostCl);
+                      Object proxy = java.lang.reflect.Proxy.newProxyInstance(sHostCl, new Class<?>[]{cif},
+                              (p, m, a) -> {
+                                  if (m.getReturnType() == boolean.class && m.getParameterCount() == 2) {
+                                      return Boolean.FALSE;
+                                  }
+                                  if ("toString".equals(m.getName())) return "UpdaterBlockNoop";
+                                  if ("hashCode".equals(m.getName())) return System.identityHashCode(p);
+                                  if ("equals".equals(m.getName())) {
+                                      return a != null && a.length > 0 && p == a[0];
+                                  }
+                                  return null;
+                              });
+                      if (callQuiet(pref, "D0", new Class<?>[]{cif}, proxy)) {
+                          info("[UI] noop change listener installed");
+                      } else {
+                          warn("[UI] D0 listener install failed");
+                      }
+                  } catch (Throwable t) {
+                      warn("[UI] proxy listener failed: " + t);
                   }
               }
 
@@ -749,11 +741,27 @@ jobs:
                   return c instanceof Context ? (Context) c : null;
               }
 
+              private static Method findMethod(Class<?> c, String name, Class<?>[] sig) {
+                  for (Class<?> k = c; k != null; k = k.getSuperclass()) {
+                      try {
+                          Method m = k.getDeclaredMethod(name, sig);
+                          m.setAccessible(true);
+                          return m;
+                      } catch (Throwable ignored) {
+                      }
+                  }
+                  try {
+                      return c.getMethod(name, sig);
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
               private static Object callRet(Object o, String name, Class<?>[] sig, Object... args) {
                   if (o == null) return null;
                   try {
-                      Method m = o.getClass().getMethod(name, sig);
-                      return m.invoke(o, args);
+                      Method m = findMethod(o.getClass(), name, sig);
+                      return m == null ? null : m.invoke(o, args);
                   } catch (Throwable t) {
                       return null;
                   }
@@ -762,8 +770,8 @@ jobs:
               private void callVoid(Object o, String name, Class<?>[] sig, Object... args) {
                   if (o == null) return;
                   try {
-                      Method m = o.getClass().getMethod(name, sig);
-                      m.invoke(o, args);
+                      Method m = findMethod(o.getClass(), name, sig);
+                      if (m != null) m.invoke(o, args);
                   } catch (Throwable t) {
                       warn("[UI] " + name + " failed: " + t);
                   }
@@ -772,7 +780,8 @@ jobs:
               private boolean callQuiet(Object o, String name, Class<?>[] sig, Object... args) {
                   if (o == null) return false;
                   try {
-                      Method m = o.getClass().getMethod(name, sig);
+                      Method m = findMethod(o.getClass(), name, sig);
+                      if (m == null) return false;
                       m.invoke(o, args);
                       return true;
                   } catch (Throwable ignored) {
