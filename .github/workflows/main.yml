@@ -308,6 +308,7 @@ jobs:
                   if (failed) sb.append("\n上次应用未生效：updater 进程未运行或模块未启用");
                   status.setText(sb.toString());
                   diag.setText("Global: mode=" + gm + " verbose=" + gv
+                          + "\nSystem: mode=" + sysInt("updater_noupgrade_mode") + " verbose=" + sysInt("updater_noupgrade_verbose")
                           + "\nSecure: auto_download=" + secureInt("auto_download")
                           + " auto_update=" + secureInt("auto_update")
                           + "\nHook(raw): " + (hook == null ? "(未收到 updater 启动状态)" : hook));
@@ -358,6 +359,14 @@ jobs:
               private int globInt(String key) {
                   try {
                       return Settings.Global.getInt(getContentResolver(), key, -1);
+                  } catch (Throwable t) {
+                      return -1;
+                  }
+              }
+
+              private int sysInt(String key) {
+                  try {
+                      return Settings.System.getInt(getContentResolver(), key, -1);
                   } catch (Throwable t) {
                       return -1;
                   }
@@ -479,6 +488,8 @@ jobs:
               private static BroadcastReceiver sCfgRx = null;
               private static ClassLoader sHostCl = null;
               private static volatile String sLastLockSig = null;
+              private static volatile Context sAppCtx = null;
+              private static volatile boolean sNoCtxWarned = false;
 
               private static volatile long sDlUntil = 0L;
               private static volatile long sInUntil = 0L;
@@ -695,6 +706,9 @@ jobs:
                           int mode = mode(ctxOfPref(pref));
                           Object key = callRet(pref, "getKey", new Class[]{});
                           boolean target = (v0 != null && v0 == pref) || "check_update_button".equals(key);
+                          if (mode >= MODE_PROBE && verbose(ctxOfPref(pref))) {
+                              info("[PROBE] prefClick key=" + key + " target=" + target);
+                          }
                           if (mode == MODE_ENFORCE && target) {
                               info("[UI] reject auto_download click key=" + key);
                               lockAutoUpdate(v0 != null ? v0 : pref);
@@ -705,7 +719,7 @@ jobs:
 
                       hookM(k, "z0", new Class[]{boolean.class}, "ui.setAutoDownload", chain -> {
                           int mode = mode(ctxOf(chain.getThisObject()));
-                          if (mode >= MODE_PROBE && verbose(ctxOf(chain.getThisObject()))) info("[PROBE] K.z0(" + arg(chain, 0) + ")");
+                          if (mode >= MODE_PROBE && verbose(ctxOf(chain.getThisObject()))) info("[PROBE] K.z0 request=" + arg(chain, 0) + " mode=" + mode);
                           if (mode == MODE_ENFORCE) return chain.proceed(new Object[]{Boolean.FALSE});
                           return chain.proceed();
                       });
@@ -714,7 +728,7 @@ jobs:
                           Object orig = chain.proceed();
                           Context c = (Context) arg(chain, 0);
                           int mode = mode(c);
-                          if (mode >= MODE_PROBE && verbose(c)) info("[PROBE] read auto_download -> " + orig);
+                          if (mode >= MODE_PROBE && verbose(c)) info("[PROBE] read auto_download -> " + orig + " mode=" + mode);
                           if (mode == MODE_ENFORCE) {
                               writeAutoDownloadOff(c);
                               return Boolean.FALSE;
@@ -725,7 +739,7 @@ jobs:
                       hookM(v, "s", new Class[]{Context.class, boolean.class}, "settings.writeAutoDownload", chain -> {
                           Context c = (Context) arg(chain, 0);
                           int mode = mode(c);
-                          if (mode >= MODE_PROBE && verbose(c)) info("[PROBE] write auto_download=" + arg(chain, 1));
+                          if (mode >= MODE_PROBE && verbose(c)) info("[PROBE] write auto_download request=" + arg(chain, 1) + " mode=" + mode);
                           if (mode == MODE_ENFORCE) return chain.proceed(new Object[]{c, Boolean.FALSE});
                           return chain.proceed();
                       });
@@ -735,6 +749,7 @@ jobs:
                           Object self = chain.getThisObject();
                           if (self instanceof Context) {
                               Context c = (Context) self;
+                              if (sAppCtx == null) sAppCtx = c;
                               if (mode(c) == MODE_ENFORCE) {
                                   writeAutoDownloadOff(c);
                                   if (verbose(c)) info("[UI] enforce: auto_download forced 0 on app start");
@@ -1001,26 +1016,29 @@ jobs:
               }
 
               private static int mode(Context c) {
+                  Context src = c != null ? c : sAppCtx;
+                  if (c == null && src != null && !sNoCtxWarned) {
+                      sNoCtxWarned = true;
+                      Log.w(TAG, "[CFG] mode() without context; using app context");
+                  }
                   long now = SystemClock.elapsedRealtime();
                   if (sMode >= 0 && now - sModeAt < 3000L) return sMode;
-                  int v = MODE_PROBE;
-                  if (c != null) {
-                      v = readInt(c, "updater_noupgrade_mode", MODE_PROBE);
-                  }
+                  if (src == null) return MODE_PROBE;
+                  int v = readInt(src, "updater_noupgrade_mode", -1);
+                  if (v < 0) return MODE_PROBE;
                   sMode = v;
                   sModeAt = now;
                   return v;
               }
 
               private static boolean verbose(Context c) {
-                  if (c == null) return false;
+                  Context src = c != null ? c : sAppCtx;
+                  if (src == null) return false;
                   if (mode(c) < MODE_ENFORCE) return true;
                   long now = SystemClock.elapsedRealtime();
                   if (sVerbose >= 0 && now - sVerboseAt < 3000L) return sVerbose != 0;
-                  int v = 0;
-                  if (c != null) {
-                      v = readInt(c, "updater_noupgrade_verbose", 0);
-                  }
+                  int v = readInt(src, "updater_noupgrade_verbose", -1);
+                  if (v < 0) return sVerbose > 0;
                   sVerbose = v;
                   sVerboseAt = now;
                   return v != 0;
