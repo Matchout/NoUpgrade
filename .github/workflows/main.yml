@@ -390,8 +390,8 @@ jobs:
 
               private static Object arg(XposedInterface.Chain chain, int i) {
                   try {
-                      Object[] a = chain.getArgs();
-                      return a != null && i >= 0 && i < a.length ? a[i] : null;
+                      java.util.List<?> a = chain.getArgs();
+                      return a != null && i >= 0 && i < a.size() ? a.get(i) : null;
                   } catch (Throwable t) {
                       return null;
                   }
