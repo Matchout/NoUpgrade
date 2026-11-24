@@ -679,8 +679,8 @@ jobs:
                                   hookM(fa, m.getName(), m.getParameterTypes(), "ui.svcConnected", chain -> {
                                       Object r = chain.proceed();
                                       Object self = chain.getThisObject();
-                                      Object f = field(self, "a");
-                                      Object v0 = f == null ? null : field(f, "V0");
+                                      Object fo = field(self, "a");
+                                      Object v0 = fo == null ? null : field(fo, "V0");
                                       if (mode(ctxOfPref(v0)) == MODE_ENFORCE) {
                                           lockAutoUpdate(v0);
                                       }
