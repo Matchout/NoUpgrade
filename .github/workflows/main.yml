@@ -147,11 +147,22 @@ jobs:
           cat > app/src/main/AndroidManifest.xml << 'M_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.WRITE_SETTINGS" />
               <application
                   android:label="系统更新防升"
                   android:description="@string/module_description"
                   android:allowBackup="false"
-                  android:supportsRtl="true" />
+                  android:supportsRtl="true">
+                  <activity
+                      android:name=".ConfigActivity"
+                      android:exported="true"
+                      android:label="系统更新防升">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
           </manifest>
           M_EOF
 
@@ -164,6 +175,141 @@ jobs:
               <string name="module_description">只允许本机 UI 点击触发的下载/安装/重启；自动升级默认拦截。探针模式仅记录不拦截。</string>
           </resources>
           ST_EOF
+
+      - name: ConfigActivity.java
+        run: |
+          # ==== [FILE] app/src/main/java/com/example/updaterblock/ConfigActivity.java ====
+          cat > app/src/main/java/com/example/updaterblock/ConfigActivity.java << 'C_EOF'
+          package com.example.updaterblock;
+
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+          import android.widget.CheckBox;
+          import android.widget.LinearLayout;
+          import android.widget.RadioButton;
+          import android.widget.RadioGroup;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class ConfigActivity extends Activity {
+
+              private static final int BASE_ID = 1000;
+
+              private RadioGroup group;
+              private CheckBox verbose;
+              private TextView status;
+              private TextView perm;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  int pad = (int) (16 * getResources().getDisplayMetrics().density);
+                  root.setPadding(pad, pad, pad, pad);
+
+                  TextView title = new TextView(this);
+                  title.setText("系统更新防升 · 配置");
+                  title.setTextSize(20);
+                  root.addView(title);
+
+                  status = new TextView(this);
+                  status.setTextSize(13);
+                  root.addView(status);
+
+                  perm = new TextView(this);
+                  perm.setTextSize(13);
+                  root.addView(perm);
+
+                  group = new RadioGroup(this);
+                  addMode(group, 0, "0 = 关闭（不拦截）");
+                  addMode(group, 1, "1 = 探针（只记录，不锁 UI）");
+                  addMode(group, 2, "2 = 拦截（锁 UI + 禁自动更新）");
+                  root.addView(group);
+
+                  verbose = new CheckBox(this);
+                  verbose.setText("详细日志（enforce 下也打印 ENTRY/PROBE）");
+                  root.addView(verbose);
+
+                  Button apply = new Button(this);
+                  apply.setText("应用");
+                  root.addView(apply);
+                  apply.setOnClickListener(v -> apply());
+
+                  Button grant = new Button(this);
+                  grant.setText("授予“修改系统设置”权限");
+                  root.addView(grant);
+                  grant.setOnClickListener(v -> {
+                      try {
+                          startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                  Uri.parse("package:" + getPackageName())));
+                      } catch (Throwable t) {
+                          startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS));
+                      }
+                  });
+
+                  refresh();
+              }
+
+              private void addMode(RadioGroup g, int mode, String text) {
+                  RadioButton rb = new RadioButton(this);
+                  rb.setId(BASE_ID + mode);
+                  rb.setText(text);
+                  g.addView(rb);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  refresh();
+              }
+
+              private void refresh() {
+                  boolean can = Settings.System.canWrite(this);
+                  perm.setText(can ? "权限：已授予" : "权限：未授予（必须先授权，否则无法保存）");
+                  int mode = read("updater_noupgrade_mode", 1);
+                  int ver = read("updater_noupgrade_verbose", 0);
+                  group.check(BASE_ID + (mode >= 0 && mode <= 2 ? mode : 1));
+                  verbose.setChecked(ver != 0);
+                  status.setText("当前：mode=" + mode + " verbose=" + ver + "（3 秒内生效）");
+              }
+
+              private int read(String key, int def) {
+                  try {
+                      int s = Settings.System.getInt(getContentResolver(), key, -1);
+                      if (s >= 0) return s;
+                  } catch (Throwable ignored) {
+                  }
+                  try {
+                      return Settings.Global.getInt(getContentResolver(), key, def);
+                  } catch (Throwable t) {
+                      return def;
+                  }
+              }
+
+              private void apply() {
+                  if (!Settings.System.canWrite(this)) {
+                      Toast.makeText(this, "请先授予“修改系统设置”权限", Toast.LENGTH_LONG).show();
+                      return;
+                  }
+                  int id = group.getCheckedRadioButtonId();
+                  int mode = id > 0 ? id - BASE_ID : 1;
+                  int ver = verbose.isChecked() ? 1 : 0;
+                  try {
+                      Settings.System.putInt(getContentResolver(), "updater_noupgrade_mode", mode);
+                      Settings.System.putInt(getContentResolver(), "updater_noupgrade_verbose", ver);
+                      Toast.makeText(this, "已写入 mode=" + mode + " verbose=" + ver, Toast.LENGTH_SHORT).show();
+                  } catch (Throwable t) {
+                      Toast.makeText(this, "写入失败：" + t, Toast.LENGTH_LONG).show();
+                  }
+                  refresh();
+              }
+          }
+          C_EOF
 
       - name: META-INF xposed entries
         run: |
@@ -572,10 +718,7 @@ jobs:
                   if (sMode >= 0 && now - sModeAt < 3000L) return sMode;
                   int v = MODE_PROBE;
                   if (c != null) {
-                      try {
-                          v = Settings.Global.getInt(c.getContentResolver(), "updater_noupgrade_mode", MODE_PROBE);
-                      } catch (Throwable ignored) {
-                      }
+                      v = readInt(c, "updater_noupgrade_mode", MODE_PROBE);
                   }
                   sMode = v;
                   sModeAt = now;
@@ -589,14 +732,24 @@ jobs:
                   if (sVerbose >= 0 && now - sVerboseAt < 3000L) return sVerbose != 0;
                   int v = 0;
                   if (c != null) {
-                      try {
-                          v = Settings.Global.getInt(c.getContentResolver(), "updater_noupgrade_verbose", 0);
-                      } catch (Throwable ignored) {
-                      }
+                      v = readInt(c, "updater_noupgrade_verbose", 0);
                   }
                   sVerbose = v;
                   sVerboseAt = now;
                   return v != 0;
+              }
+
+              private static int readInt(Context c, String key, int def) {
+                  try {
+                      int s = Settings.System.getInt(c.getContentResolver(), key, -1);
+                      if (s >= 0) return s;
+                  } catch (Throwable ignored) {
+                  }
+                  try {
+                      return Settings.Global.getInt(c.getContentResolver(), key, def);
+                  } catch (Throwable t) {
+                      return def;
+                  }
               }
 
               private static boolean prefWlan(Context c) {
