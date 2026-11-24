@@ -183,7 +183,6 @@ jobs:
           autoHotReload=false
           exceptionMode=protective
           PR_EOF
-"}]
       - name: MainModule.java (part 1)
         run: |
           # ==== [FILE] app/src/main/java/com/example/updaterblock/MainModule.java ====
@@ -375,7 +374,6 @@ jobs:
                       return chain.proceed();
                   });
               }
-"}]
               private void hookM(Class<?> c, String name, Class<?>[] sig, String id, XposedInterface.Hooker h) {
                   try {
                       Method m = c.getDeclaredMethod(name, sig);
@@ -554,4 +552,3 @@ jobs:
         with:
           name: UpdaterNoUpgrade-API102-v${{ github.run_number }}
           path: app/build/outputs/apk/release/*.apk
-"}]
