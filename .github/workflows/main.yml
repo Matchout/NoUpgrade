@@ -192,6 +192,7 @@ jobs:
           import android.content.Context;
           import android.content.SharedPreferences;
           import android.os.Binder;
+          import android.os.Bundle;
           import android.os.Process;
           import android.os.SystemClock;
           import android.provider.Settings;
@@ -221,6 +222,8 @@ jobs:
 
               private static volatile int sMode = -1;
               private static volatile long sModeAt = 0L;
+              private static volatile int sVerbose = -1;
+              private static volatile long sVerboseAt = 0L;
 
               private static volatile long sDlUntil = 0L;
               private static volatile long sInUntil = 0L;
@@ -249,6 +252,7 @@ jobs:
                       Class<?> cb = Class.forName("com.android.updater.q", false, cl);
                       installEntry(k, infoCls, cb);
                       installEffects(k, infoCls);
+                      installUi(k, cl);
                       info("[HOOK] summary ok=" + nOk + " miss=" + nMiss);
                   } catch (Throwable t) {
                       error("[FATAL] onPackageReady", t);
@@ -258,56 +262,56 @@ jobs:
               private void installEntry(Class<?> k, Class<?> infoCls, Class<?> cb) {
                   hookM(k, "P0", new Class[]{infoCls, int.class, cb}, "entry.P0", chain -> {
                       Object self = chain.getThisObject();
-                      boolean local = isManualCall();
+                      boolean local = isManualCall(ctxOf(self));
                       int mode = mode(ctxOf(self));
                       String id = idOf(arg(chain, 0));
                       if (local) grantDl(id);
-                      if (mode >= MODE_PROBE) info("[ENTRY] P0 local=" + local + " id=" + id + " top=" + top(3));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[ENTRY] P0 local=" + local + " id=" + id + " top=" + top(3));
                       return chain.proceed();
                   });
 
                   hookM(k, "c1", new Class[]{cb, boolean.class}, "entry.c1", chain -> {
                       Object self = chain.getThisObject();
-                      boolean local = isManualCall();
+                      boolean local = isManualCall(ctxOf(self));
                       int mode = mode(ctxOf(self));
                       String id = idOf(field(self, "v"));
                       if (local) grantIn(id);
-                      if (mode >= MODE_PROBE) info("[ENTRY] c1 local=" + local + " id=" + id + " top=" + top(3));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[ENTRY] c1 local=" + local + " id=" + id + " top=" + top(3));
                       return chain.proceed();
                   });
 
                   hookM(k, "e0", new Class[]{boolean.class}, "entry.e0", chain -> {
                       Object self = chain.getThisObject();
-                      boolean local = isManualCall();
+                      boolean local = isManualCall(ctxOf(self));
                       int mode = mode(ctxOf(self));
                       if (local) grantRb();
-                      if (mode >= MODE_PROBE) info("[ENTRY] e0 local=" + local + " top=" + top(3));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[ENTRY] e0 local=" + local + " top=" + top(3));
                       return chain.proceed();
                   });
 
                   hookM(k, "Z0", new Class[]{String.class, String.class, cb, boolean.class}, "entry.Z0", chain -> {
                       Object self = chain.getThisObject();
-                      boolean local = isManualCall();
+                      boolean local = isManualCall(ctxOf(self));
                       int mode = mode(ctxOf(self));
                       if (mode == MODE_ENFORCE && !local) {
                           warn("[BLOCK] Z0 external path=" + arg(chain, 0) + " top=" + top(6));
                           return null;
                       }
                       if (local) grantIn(String.valueOf(arg(chain, 0)));
-                      if (mode >= MODE_PROBE) info("[ENTRY] Z0 local=" + local + " path=" + arg(chain, 0));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[ENTRY] Z0 local=" + local + " path=" + arg(chain, 0));
                       return chain.proceed();
                   });
 
                   hookM(k, "T", new Class[]{cb, String.class, String.class, String.class, boolean.class}, "entry.T", chain -> {
                       Object self = chain.getThisObject();
-                      boolean local = isManualCall();
+                      boolean local = isManualCall(ctxOf(self));
                       int mode = mode(ctxOf(self));
                       if (mode == MODE_ENFORCE && !local) {
                           warn("[BLOCK] T external path=" + arg(chain, 1) + " top=" + top(6));
                           return null;
                       }
                       if (local) grantIn(String.valueOf(arg(chain, 1)));
-                      if (mode >= MODE_PROBE) info("[ENTRY] T local=" + local + " path=" + arg(chain, 1));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[ENTRY] T local=" + local + " path=" + arg(chain, 1));
                       return chain.proceed();
                   });
               }
@@ -322,7 +326,7 @@ jobs:
                           warn("[BLOCK] F5 auto-download id=" + id + " top=" + top(8));
                           return null;
                       }
-                      if (mode >= MODE_PROBE) info("[PROBE] F5 allow=" + allow + " id=" + id + " top=" + top(8));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[PROBE] F5 allow=" + allow + " id=" + id + " top=" + top(8));
                       return chain.proceed();
                   });
 
@@ -334,7 +338,7 @@ jobs:
                           warn("[BLOCK] R3 auto-install auto=" + arg(chain, 0) + " top=" + top(8));
                           return null;
                       }
-                      if (mode >= MODE_PROBE) info("[PROBE] R3 allow=" + allow + " auto=" + arg(chain, 0) + " top=" + top(8));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[PROBE] R3 allow=" + allow + " auto=" + arg(chain, 0) + " top=" + top(8));
                       return chain.proceed();
                   });
 
@@ -346,7 +350,7 @@ jobs:
                           warn("[BLOCK] F4 auto-reboot auto=" + arg(chain, 0) + " top=" + top(8));
                           return null;
                       }
-                      if (mode >= MODE_PROBE) info("[PROBE] F4 allow=" + allow + " auto=" + arg(chain, 0) + " top=" + top(8));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[PROBE] F4 allow=" + allow + " auto=" + arg(chain, 0) + " top=" + top(8));
                       return chain.proceed();
                   });
 
@@ -358,7 +362,7 @@ jobs:
                           warn("[BLOCK] O3 install path=" + arg(chain, 0) + " top=" + top(8));
                           return null;
                       }
-                      if (mode >= MODE_PROBE) info("[PROBE] O3 allow=" + allow + " path=" + arg(chain, 0) + " top=" + top(8));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[PROBE] O3 allow=" + allow + " path=" + arg(chain, 0) + " top=" + top(8));
                       return chain.proceed();
                   });
 
@@ -370,10 +374,151 @@ jobs:
                           warn("[BLOCK] P3 install path=" + arg(chain, 0) + " top=" + top(8));
                           return null;
                       }
-                      if (mode >= MODE_PROBE) info("[PROBE] P3 allow=" + allow + " path=" + arg(chain, 0) + " top=" + top(8));
+                      if (mode >= MODE_PROBE && verbose(ctxOf(self))) info("[PROBE] P3 allow=" + allow + " path=" + arg(chain, 0) + " top=" + top(8));
                       return chain.proceed();
                   });
               }
+              private void installUi(Class<?> k, ClassLoader cl) {
+                  try {
+                      Class<?> f = Class.forName("com.android.updater.F", false, cl);
+                      Class<?> prefCls = Class.forName("androidx.preference.Preference", false, cl);
+                      Class<?> v = Class.forName("q0.v", false, cl);
+                      Class<?> app = Class.forName("com.android.updater.Application", false, cl);
+
+                      hookM(f, "j2", new Class[]{Bundle.class, String.class}, "ui.j2", chain -> {
+                          Object r = chain.proceed();
+                          Object self = chain.getThisObject();
+                          if (mode(ctxOfPref(field(self, "V0"))) == MODE_ENFORCE) {
+                              lockAutoUpdate(field(self, "V0"));
+                          }
+                          return r;
+                      });
+
+                      hookM(f, "v3", new Class[]{}, "ui.v3", chain -> {
+                          Object r = chain.proceed();
+                          Object self = chain.getThisObject();
+                          Object pref = field(self, "V0");
+                          Context c = ctxOfPref(pref);
+                          int mode = mode(c);
+                          if (mode == MODE_ENFORCE) {
+                              lockAutoUpdate(pref);
+                              writeAutoDownloadOff(c);
+                          } else if (mode >= MODE_PROBE && verbose(c)) {
+                              info("[PROBE] v3 auto_download checked=" + callRet(pref, "isChecked", new Class[]{}));
+                          }
+                          return r;
+                      });
+
+                      hookM(f, "c", new Class[]{prefCls, Object.class}, "ui.prefChange", chain -> {
+                          Object self = chain.getThisObject();
+                          Object pref = arg(chain, 0);
+                          Object v0 = field(self, "V0");
+                          int mode = mode(ctxOfPref(pref));
+                          boolean target = v0 != null && v0 == pref;
+                          if (mode >= MODE_PROBE && target && verbose(ctxOfPref(pref))) {
+                              info("[PROBE] prefChange auto_download value=" + arg(chain, 1));
+                          }
+                          if (mode == MODE_ENFORCE && target) {
+                              info("[UI] reject auto_download change");
+                              lockAutoUpdate(v0);
+                              return Boolean.FALSE;
+                          }
+                          return chain.proceed();
+                      });
+
+                      hookM(k, "z0", new Class[]{boolean.class}, "ui.setAutoDownload", chain -> {
+                          int mode = mode(ctxOf(chain.getThisObject()));
+                          if (mode >= MODE_PROBE && verbose(ctxOf(chain.getThisObject()))) info("[PROBE] K.z0(" + arg(chain, 0) + ")");
+                          if (mode == MODE_ENFORCE) return chain.proceed(new Object[]{Boolean.FALSE});
+                          return chain.proceed();
+                      });
+
+                      hookM(v, "b", new Class[]{Context.class}, "settings.readAutoDownload", chain -> {
+                          Object orig = chain.proceed();
+                          Context c = (Context) arg(chain, 0);
+                          int mode = mode(c);
+                          if (mode >= MODE_PROBE && verbose(c)) info("[PROBE] read auto_download -> " + orig);
+                          if (mode == MODE_ENFORCE) {
+                              writeAutoDownloadOff(c);
+                              return Boolean.FALSE;
+                          }
+                          return orig;
+                      });
+
+                      hookM(v, "s", new Class[]{Context.class, boolean.class}, "settings.writeAutoDownload", chain -> {
+                          Context c = (Context) arg(chain, 0);
+                          int mode = mode(c);
+                          if (mode >= MODE_PROBE && verbose(c)) info("[PROBE] write auto_download=" + arg(chain, 1));
+                          if (mode == MODE_ENFORCE) return chain.proceed(new Object[]{c, Boolean.FALSE});
+                          return chain.proceed();
+                      });
+
+                      hookM(app, "onCreate", new Class[]{}, "ui.appOnCreate", chain -> {
+                          Object r = chain.proceed();
+                          Object self = chain.getThisObject();
+                          if (self instanceof Context) {
+                              Context c = (Context) self;
+                              if (mode(c) == MODE_ENFORCE) {
+                                  writeAutoDownloadOff(c);
+                                  if (verbose(c)) info("[UI] enforce: auto_download forced 0 on app start");
+                              }
+                          }
+                          return r;
+                      });
+                  } catch (Throwable t) {
+                      error("[FATAL] installUi", t);
+                  }
+              }
+
+              private void lockAutoUpdate(Object pref) {
+                  if (pref == null) {
+                      warn("[UI] V0 not found");
+                      return;
+                  }
+                  callVoid(pref, "setChecked", new Class[]{boolean.class}, false);
+                  callVoid(pref, "setEnabled", new Class[]{boolean.class}, false);
+                  callVoid(pref, "setSelectable", new Class[]{boolean.class}, false);
+                  callVoid(pref, "setPersistent", new Class[]{boolean.class}, false);
+                  callVoid(pref, "setSummary", new Class[]{CharSequence.class}, "已禁用（UpdaterBlock）");
+                  info("[UI] auto_download switch locked (off/disabled)");
+              }
+
+              private static Context ctxOfPref(Object pref) {
+                  Object c = callRet(pref, "getContext", new Class[]{});
+                  return c instanceof Context ? (Context) c : null;
+              }
+
+              private static Object callRet(Object o, String name, Class<?>[] sig, Object... args) {
+                  if (o == null) return null;
+                  try {
+                      Method m = o.getClass().getMethod(name, sig);
+                      return m.invoke(o, args);
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private void callVoid(Object o, String name, Class<?>[] sig, Object... args) {
+                  if (o == null) return;
+                  try {
+                      Method m = o.getClass().getMethod(name, sig);
+                      m.invoke(o, args);
+                  } catch (Throwable t) {
+                      warn("[UI] " + name + " failed: " + t);
+                  }
+              }
+
+              private void writeAutoDownloadOff(Context c) {
+                  if (c == null) return;
+                  try {
+                      if (Settings.Secure.getInt(c.getContentResolver(), "auto_download", 0) != 0) {
+                          Settings.Secure.putInt(c.getContentResolver(), "auto_download", 0);
+                      }
+                  } catch (Throwable t) {
+                      warn("[UI] write auto_download failed: " + t);
+                  }
+              }
+
               private void hookM(Class<?> c, String name, Class<?>[] sig, String id, XposedInterface.Hooker h) {
                   try {
                       Method m = c.getDeclaredMethod(name, sig);
@@ -381,7 +526,6 @@ jobs:
                               .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                               .intercept(h);
                       nOk++;
-                      info("[HOOK] " + id + " installed");
                   } catch (Throwable t) {
                       nMiss++;
                       warn("[HOOK] " + id + " MISS: " + t);
@@ -438,6 +582,23 @@ jobs:
                   return v;
               }
 
+              private static boolean verbose(Context c) {
+                  if (c == null) return false;
+                  if (mode(c) < MODE_ENFORCE) return true;
+                  long now = SystemClock.elapsedRealtime();
+                  if (sVerbose >= 0 && now - sVerboseAt < 3000L) return sVerbose != 0;
+                  int v = 0;
+                  if (c != null) {
+                      try {
+                          v = Settings.Global.getInt(c.getContentResolver(), "updater_noupgrade_verbose", 0);
+                      } catch (Throwable ignored) {
+                      }
+                  }
+                  sVerbose = v;
+                  sVerboseAt = now;
+                  return v != 0;
+              }
+
               private static boolean prefWlan(Context c) {
                   if (c == null) return false;
                   try {
@@ -475,7 +636,7 @@ jobs:
                   return SystemClock.elapsedRealtime() <= sRbUntil;
               }
 
-              private boolean isManualCall() {
+              private boolean isManualCall(Context c) {
                   int uid = -1;
                   try {
                       uid = Binder.getCallingUid();
@@ -500,7 +661,7 @@ jobs:
                   }
                   boolean self = uid == Process.myUid();
                   boolean manual = self && (!tx || ui);
-                  if (!manual) {
+                  if (!manual && verbose(c)) {
                       info("[PROBE] caller uid=" + uid + " self=" + self + " tx=" + tx + " ui=" + ui
                               + " top=" + top(6));
                   }
