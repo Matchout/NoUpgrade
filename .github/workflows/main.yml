@@ -172,7 +172,7 @@ jobs:
           cat > app/src/main/res/values/strings.xml << 'ST_EOF'
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
-              <string name="module_description">只允许本机 UI 点击触发的下载/安装/重启；自动升级默认拦截。探针模式仅记录不拦截。</string>
+              <string name="module_description">只允许本机 UI 点击触发的下载/安装/重启。默认探针模式（mode=1）只记录不拦截；需在模块内选「2 = 拦截」才阻止自动升级。</string>
           </resources>
           ST_EOF
 
@@ -188,6 +188,7 @@ jobs:
           import android.content.Context;
           import android.content.Intent;
           import android.os.Bundle;
+          import android.os.Handler;
           import android.provider.Settings;
           import android.widget.Button;
           import android.widget.CheckBox;
@@ -207,9 +208,16 @@ jobs:
               private TextView status;
               private TextView diag;
 
+              private Handler ui;
+              private final Runnable refreshTask = this::refresh;
+              private int pendingMode = -1;
+              private int pendingVerbose = -1;
+              private long pendingAt = 0L;
+
               @Override
               protected void onCreate(Bundle b) {
                   super.onCreate(b);
+                  ui = new Handler(getMainLooper());
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   int pad = (int) (16 * getResources().getDisplayMetrics().density);
@@ -268,6 +276,12 @@ jobs:
                   refresh();
               }
 
+              @Override
+              protected void onDestroy() {
+                  ui.removeCallbacks(refreshTask);
+                  super.onDestroy();
+              }
+
               private void refresh() {
                   int gm = globInt("updater_noupgrade_mode");
                   int gv = globInt("updater_noupgrade_verbose");
@@ -276,18 +290,68 @@ jobs:
                   group.check(BASE_ID + (mode >= 0 && mode <= 2 ? mode : 1));
                   verbose.setChecked(ver != 0);
                   String hook = globString("updater_noupgrade_hook_status");
-                  status.setText("当前生效：mode=" + mode + " verbose=" + ver + "（Global）");
+                  long hTs = kvLong(hook, " ts=", -1L);
+                  int hMode = (int) kvLong(hook, " mode=", -1L);
+                  boolean applied = pendingMode >= 0 && gm == pendingMode && gv == pendingVerbose;
+                  boolean failed = pendingMode >= 0 && !applied
+                          && System.currentTimeMillis() - pendingAt > 1500L;
+                  if (applied) clearPending();
+                  StringBuilder sb = new StringBuilder();
+                  sb.append("已保存配置（Global）：mode=").append(gm < 0 ? "未设置" : String.valueOf(gm))
+                          .append(" verbose=").append(gv < 0 ? "未设置" : String.valueOf(gv));
+                  if (hook == null) {
+                      sb.append("\nupdater 未通信：先打开一次「系统更新」");
+                  } else {
+                      sb.append("\nupdater 已通信：").append(ageText(hTs));
+                      if (hMode >= 0) sb.append("，报告 mode=").append(hMode);
+                  }
+                  if (failed) sb.append("\n上次应用未生效：updater 进程未运行或模块未启用");
+                  status.setText(sb.toString());
                   diag.setText("Global: mode=" + gm + " verbose=" + gv
                           + "\nSecure: auto_download=" + secureInt("auto_download")
                           + " auto_update=" + secureInt("auto_update")
-                          + "\nHook: " + (hook == null ? "(未收到 updater 启动状态)" : hook));
+                          + "\nHook(raw): " + (hook == null ? "(未收到 updater 启动状态)" : hook));
+              }
+
+              private void clearPending() {
+                  pendingMode = -1;
+                  pendingVerbose = -1;
+                  pendingAt = 0L;
+              }
+
+              private static long kvLong(String s, String key, long def) {
+                  if (s == null) return def;
+                  int i = s.indexOf(key);
+                  if (i < 0) return def;
+                  i += key.length();
+                  int j = i;
+                  while (j < s.length()) {
+                      char ch = s.charAt(j);
+                      if ((ch >= '0' && ch <= '9') || (j == i && ch == '-')) j++;
+                      else break;
+                  }
+                  if (j == i) return def;
+                  try {
+                      return Long.parseLong(s.substring(i, j));
+                  } catch (Throwable t) {
+                      return def;
+                  }
+              }
+
+              private static String ageText(long ts) {
+                  if (ts <= 0) return "时间未知";
+                  long d = System.currentTimeMillis() - ts;
+                  if (d < 0) d = 0;
+                  if (d < 60000L) return (d / 1000L) + " 秒前";
+                  if (d < 3600000L) return (d / 60000L) + " 分钟前";
+                  return (d / 3600000L) + " 小时前";
               }
 
               private String uiTitle() {
                   try {
-                      return "系统更新防升 · v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " · UI v8";
+                      return "系统更新防升 · v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " · UI v9";
                   } catch (Throwable t) {
-                      return "系统更新防升 · UI v8";
+                      return "系统更新防升 · UI v9";
                   }
               }
 
@@ -330,6 +394,9 @@ jobs:
                   int id = group.getCheckedRadioButtonId();
                   int mode = id > 0 ? id - BASE_ID : 1;
                   int ver = verbose.isChecked() ? 1 : 0;
+                  pendingMode = mode;
+                  pendingVerbose = ver;
+                  pendingAt = System.currentTimeMillis();
                   try {
                       Intent i = new Intent("com.example.updaterblock.SET_CONFIG");
                       i.setPackage("com.android.updater");
@@ -341,8 +408,8 @@ jobs:
                   } catch (Throwable t) {
                       Toast.makeText(this, "发送失败：" + t, Toast.LENGTH_LONG).show();
                   }
-                  new android.os.Handler(getMainLooper()).postDelayed(this::refresh, 800);
-                  new android.os.Handler(getMainLooper()).postDelayed(this::refresh, 2000);
+                  ui.postDelayed(refreshTask, 800);
+                  ui.postDelayed(refreshTask, 2000);
               }
           }
           C_EOF
@@ -411,6 +478,7 @@ jobs:
               private static volatile long sVerboseAt = 0L;
               private static BroadcastReceiver sCfgRx = null;
               private static ClassLoader sHostCl = null;
+              private static volatile String sLastLockSig = null;
 
               private static volatile long sDlUntil = 0L;
               private static volatile long sInUntil = 0L;
@@ -576,8 +644,13 @@ jobs:
                       hookM(f, "j2", new Class[]{Bundle.class, String.class}, "ui.j2", chain -> {
                           Object r = chain.proceed();
                           Object self = chain.getThisObject();
-                          if (mode(ctxOfPref(field(self, "V0"))) == MODE_ENFORCE) {
-                              lockAutoUpdate(field(self, "V0"));
+                          Object pref = field(self, "V0");
+                          if (mode(ctxOfPref(pref)) == MODE_ENFORCE) {
+                              if (pref == null) {
+                                  warn("[UI] j2 lock skip: V0=null");
+                              } else {
+                                  lockAutoUpdate(pref);
+                              }
                           }
                           return r;
                       });
@@ -702,16 +775,21 @@ jobs:
                       warn("[UI] V0 not found");
                       return;
                   }
-                  callQuiet(pref, "setChecked", new Class[]{boolean.class}, false);
-                  callQuiet(pref, "setEnabled", new Class[]{boolean.class}, false);
-                  callQuiet(pref, "setSelectable", new Class[]{boolean.class}, false);
-                  callQuiet(pref, "setPersistent", new Class[]{boolean.class}, false);
-                  installNoopListener(pref);
-                  info("[UI] auto_download switch visible + locked");
+                  boolean c1 = callQuiet(pref, "setChecked", new Class[]{boolean.class}, false);
+                  boolean c2 = callQuiet(pref, "setEnabled", new Class[]{boolean.class}, false);
+                  boolean c3 = callQuiet(pref, "setSelectable", new Class[]{boolean.class}, false);
+                  boolean c4 = callQuiet(pref, "setPersistent", new Class[]{boolean.class}, false);
+                  boolean nl = installNoopListener(pref);
+                  String sig = "setChecked=" + c1 + " setEnabled=" + c2 + " setSelectable=" + c3
+                          + " setPersistent=" + c4 + " noopListener=" + nl;
+                  if (!sig.equals(sLastLockSig)) {
+                      sLastLockSig = sig;
+                      info("[UI] auto_download row kept visible; " + sig + " (F.c/F.e reject change/click)");
+                  }
               }
 
-              private void installNoopListener(Object pref) {
-                  if (pref == null || sHostCl == null) return;
+              private boolean installNoopListener(Object pref) {
+                  if (pref == null || sHostCl == null) return false;
                   try {
                       Class<?> cif = Class.forName("androidx.preference.Preference$c", false, sHostCl);
                       Object proxy = java.lang.reflect.Proxy.newProxyInstance(sHostCl, new Class<?>[]{cif},
@@ -728,11 +806,13 @@ jobs:
                               });
                       if (callQuiet(pref, "D0", new Class<?>[]{cif}, proxy)) {
                           info("[UI] noop change listener installed");
-                      } else {
-                          warn("[UI] D0 listener install failed");
+                          return true;
                       }
+                      warn("[UI] D0 listener install failed");
+                      return false;
                   } catch (Throwable t) {
                       warn("[UI] proxy listener failed: " + t);
+                      return false;
                   }
               }
 
@@ -826,8 +906,11 @@ jobs:
                                   if (v >= 0) {
                                       Settings.Global.putInt(ctx.getContentResolver(), "updater_noupgrade_verbose", v);
                                   }
+                                  invalidateCfgCache();
                                   writeHookStatus(ctx);
-                                  info("[CFG] applied mode=" + m + " verbose=" + v);
+                                  info("[CFG] applied mode=" + m + " verbose=" + v
+                                          + " global_mode=" + Settings.Global.getInt(ctx.getContentResolver(), "updater_noupgrade_mode", -1)
+                                          + " global_verbose=" + Settings.Global.getInt(ctx.getContentResolver(), "updater_noupgrade_verbose", -1));
                               } catch (Throwable t) {
                                   warn("[CFG] apply failed: " + t);
                               }
@@ -910,6 +993,11 @@ jobs:
               private static Context ctxOf(Object kObj) {
                   Object c = field(kObj, "j");
                   return c instanceof Context ? (Context) c : null;
+              }
+
+              private static void invalidateCfgCache() {
+                  sModeAt = 0L;
+                  sVerboseAt = 0L;
               }
 
               private static int mode(Context c) {
