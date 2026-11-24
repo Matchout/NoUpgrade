@@ -156,6 +156,7 @@ jobs:
                   <activity
                       android:name=".ConfigActivity"
                       android:exported="true"
+                      android:theme="@android:style/Theme.DeviceDefault"
                       android:label="系统更新防升">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -183,6 +184,9 @@ jobs:
           package com.example.updaterblock;
 
           import android.app.Activity;
+          import android.content.ClipData;
+          import android.content.ClipboardManager;
+          import android.content.Context;
           import android.content.Intent;
           import android.net.Uri;
           import android.os.Bundle;
@@ -203,6 +207,7 @@ jobs:
               private CheckBox verbose;
               private TextView status;
               private TextView perm;
+              private TextView diag;
 
               @Override
               protected void onCreate(Bundle b) {
@@ -213,7 +218,7 @@ jobs:
                   root.setPadding(pad, pad, pad, pad);
 
                   TextView title = new TextView(this);
-                  title.setText("系统更新防升 · 配置");
+                  title.setText(uiTitle());
                   title.setTextSize(20);
                   root.addView(title);
 
@@ -224,6 +229,11 @@ jobs:
                   perm = new TextView(this);
                   perm.setTextSize(13);
                   root.addView(perm);
+
+                  diag = new TextView(this);
+                  diag.setTextSize(12);
+                  diag.setTextIsSelectable(true);
+                  root.addView(diag);
 
                   group = new RadioGroup(this);
                   addMode(group, 0, "0 = 关闭（不拦截）");
@@ -252,6 +262,11 @@ jobs:
                       }
                   });
 
+                  Button copy = new Button(this);
+                  copy.setText("复制诊断信息");
+                  root.addView(copy);
+                  copy.setOnClickListener(v -> copyDiag());
+
                   refresh();
               }
 
@@ -271,11 +286,62 @@ jobs:
               private void refresh() {
                   boolean can = Settings.System.canWrite(this);
                   perm.setText(can ? "权限：已授予" : "权限：未授予（必须先授权，否则无法保存）");
-                  int mode = read("updater_noupgrade_mode", 1);
-                  int ver = read("updater_noupgrade_verbose", 0);
+                  int sm = sysInt("updater_noupgrade_mode");
+                  int gm = globInt("updater_noupgrade_mode");
+                  int sv = sysInt("updater_noupgrade_verbose");
+                  int gv = globInt("updater_noupgrade_verbose");
+                  int mode = sm >= 0 ? sm : (gm >= 0 ? gm : 1);
+                  int ver = sv >= 0 ? sv : (gv >= 0 ? gv : 0);
                   group.check(BASE_ID + (mode >= 0 && mode <= 2 ? mode : 1));
                   verbose.setChecked(ver != 0);
-                  status.setText("当前：mode=" + mode + " verbose=" + ver + "（3 秒内生效）");
+                  String hook = sysString("updater_noupgrade_hook_status");
+                  status.setText("当前生效：mode=" + mode + " verbose=" + ver + "（来源：" + (sm >= 0 ? "System" : "Global") + "）");
+                  diag.setText("System: mode=" + sm + " verbose=" + sv
+                          + "\nGlobal: mode=" + gm + " verbose=" + gv
+                          + "\nHook: " + (hook == null ? "(未收到 updater 启动状态)" : hook));
+              }
+
+              private String uiTitle() {
+                  try {
+                      return "系统更新防升 · v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " · UI v4";
+                  } catch (Throwable t) {
+                      return "系统更新防升 · UI v4";
+                  }
+              }
+
+              private int sysInt(String key) {
+                  try {
+                      return Settings.System.getInt(getContentResolver(), key, -1);
+                  } catch (Throwable t) {
+                      return -1;
+                  }
+              }
+
+              private int globInt(String key) {
+                  try {
+                      return Settings.Global.getInt(getContentResolver(), key, -1);
+                  } catch (Throwable t) {
+                      return -1;
+                  }
+              }
+
+              private String sysString(String key) {
+                  try {
+                      return Settings.System.getString(getContentResolver(), key);
+                  } catch (Throwable t) {
+                      return null;
+                  }
+              }
+
+              private void copyDiag() {
+                  String s = status.getText() + "\n" + perm.getText() + "\n" + diag.getText();
+                  try {
+                      ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                      cm.setPrimaryClip(ClipData.newPlainText("updaterblock", s));
+                      Toast.makeText(this, "已复制", Toast.LENGTH_SHORT).show();
+                  } catch (Throwable t) {
+                      Toast.makeText(this, "复制失败：" + t, Toast.LENGTH_LONG).show();
+                  }
               }
 
               private int read(String key, int def) {
@@ -608,6 +674,7 @@ jobs:
                                   writeAutoDownloadOff(c);
                                   if (verbose(c)) info("[UI] enforce: auto_download forced 0 on app start");
                               }
+                              writeHookStatus(c);
                           }
                           return r;
                       });
@@ -651,6 +718,17 @@ jobs:
                       m.invoke(o, args);
                   } catch (Throwable t) {
                       warn("[UI] " + name + " failed: " + t);
+                  }
+              }
+
+              private void writeHookStatus(Context c) {
+                  if (c == null) return;
+                  try {
+                      String s = "ok=" + nOk + " miss=" + nMiss + " mode=" + mode(c)
+                              + " verbose=" + (verbose(c) ? 1 : 0) + " ts=" + System.currentTimeMillis();
+                      Settings.System.putString(c.getContentResolver(), "updater_noupgrade_hook_status", s);
+                  } catch (Throwable t) {
+                      warn("[HOOK] write status failed: " + t);
                   }
               }
 
