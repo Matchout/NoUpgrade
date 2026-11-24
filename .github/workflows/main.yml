@@ -196,6 +196,7 @@ jobs:
           import android.widget.LinearLayout;
           import android.widget.RadioButton;
           import android.widget.RadioGroup;
+          import android.widget.ScrollView;
           import android.widget.TextView;
           import android.widget.Toast;
 
@@ -267,6 +268,9 @@ jobs:
                   root.addView(copy);
                   copy.setOnClickListener(v -> copyDiag());
 
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(root);
+                  setContentView(sv);
                   refresh();
               }
 
@@ -303,9 +307,9 @@ jobs:
 
               private String uiTitle() {
                   try {
-                      return "系统更新防升 · v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " · UI v4";
+                      return "系统更新防升 · v" + getPackageManager().getPackageInfo(getPackageName(), 0).versionName + " · UI v5";
                   } catch (Throwable t) {
-                      return "系统更新防升 · UI v4";
+                      return "系统更新防升 · UI v5";
                   }
               }
 
