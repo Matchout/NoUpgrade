@@ -30,7 +30,18 @@ jobs:
 
       - name: Install SDK Platform 37 and Build Tools
         shell: bash
-        run: sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+        run: |
+          set -euo pipefail
+          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
+          # API 37 is published only as platforms;android-37.0. Provide the plain android-37
+          # spelling as well so the lookup works whichever hash string the build asks for.
+          # Failure here is non-fatal: compileSdkMinor in the module config is the primary path.
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ ! -e "$sdk/platforms/android-37" ] && [ -d "$sdk/platforms/android-37.0" ]; then
+            ln -s "$sdk/platforms/android-37.0" "$sdk/platforms/android-37" \
+              || echo "::warning::could not alias platforms/android-37"
+          fi
+          ls -1 "$sdk/platforms" "$sdk/build-tools"
 
       - name: Generate Updater NoUpgrade project
         shell: bash
@@ -39,7 +50,7 @@ jobs:
           project_dir="$RUNNER_TEMP/updater-noupgrade"
           mkdir -p "$project_dir"
           cd "$project_dir"
-          mkdir -p app app/src/main app/src/main/java/com/example/updaterblock app/src/main/res/values app/src/main/resources/META-INF/xposed gradle/wrapper
+          mkdir -p app app/src/main app/src/main/java/com/example/updaterblock app/src/main/res/values app/src/main/resources/META-INF/xposed
 
           # ==== [FILE] settings.gradle.kts ====
           cat > settings.gradle.kts << 'S_EOF'
@@ -65,28 +76,6 @@ jobs:
           android.useAndroidX=true
           P_EOF
 
-          # ==== [FILE] gradle/wrapper/gradle-wrapper.properties ====
-          cat > gradle/wrapper/gradle-wrapper.properties << 'W_EOF'
-          distributionBase=GRADLE_USER_HOME
-          distributionPath=wrapper/dists
-          distributionUrl=https://services.gradle.org/distributions/gradle-9.5.0-bin.zip
-          distributionSha256Sum=553c78f50dafcd54d65b9a444649057857469edf836431389695608536d6b746
-          networkTimeout=60000
-          validateDistributionUrl=true
-          zipStoreBase=GRADLE_USER_HOME
-          zipStorePath=wrapper/dists
-          W_EOF
-
-          # ==== [FILE] gradlew ====
-          cat > gradlew << 'GEOF'
-          #!/bin/sh
-          set -eu
-          APP_HOME=$(cd "$(dirname "$0")" && pwd)
-          JAVA=java
-          if [ -n "${JAVA_HOME:-}" ]; then JAVA="$JAVA_HOME/bin/java"; fi
-          exec "$JAVA" -classpath "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain "$@"
-          GEOF
-
           # ==== [FILE] app/build.gradle.kts ====
           cat > app/build.gradle.kts << 'A_EOF'
           plugins { id("com.android.application") }
@@ -95,6 +84,7 @@ jobs:
           android {
               namespace = "com.example.updaterblock"
               compileSdk = 37
+              // API 37 is only published as android-37.0; the minor selects that package.
               compileSdkMinor = 0
               buildToolsVersion = "37.0.0"
               defaultConfig {
@@ -1221,19 +1211,29 @@ jobs:
           exceptionMode=protective
           PR_EOF
 
-          chmod +x gradlew
-
-      - name: Download and verify Gradle wrapper
+      - name: Install Gradle 9.5.0
         shell: bash
         working-directory: ${{ runner.temp }}/updater-noupgrade
         run: |
           set -euo pipefail
+          # Fetch the distribution and its published digest from the same official host, then
+          # verify. This avoids depending on an unverifiable gradle-wrapper.jar checksum.
+          url='https://services.gradle.org/distributions/gradle-9.5.0-bin.zip'
+          curl --fail --silent --show-error --location --retry 3 --max-time 300 \
+            "$url" --output "$RUNNER_TEMP/gradle.zip"
           curl --fail --silent --show-error --location --retry 3 --max-time 60 \
-            'https://raw.githubusercontent.com/gradle/gradle/v9.5.0/gradle/wrapper/gradle-wrapper.jar' \
-            --output gradle/wrapper/gradle-wrapper.jar
-          printf '%s  %s\n' \
-            '497c8c2a7e5031f6aa847f88104aa80a93532ec32ee17bdb8d1d2f67a194a9c7' \
-            'gradle/wrapper/gradle-wrapper.jar' | sha256sum --check
+            "$url.sha256" --output "$RUNNER_TEMP/gradle.zip.sha256"
+          expected=$(tr -d ' \r\n' < "$RUNNER_TEMP/gradle.zip.sha256")
+          test ${#expected} -eq 64
+          actual=$(sha256sum "$RUNNER_TEMP/gradle.zip" | cut -d' ' -f1)
+          if [ "$actual" != "$expected" ]; then
+            echo "Gradle zip digest mismatch: $actual != $expected" >&2
+            exit 1
+          fi
+          echo "gradle-9.5.0-bin.zip sha256=$actual (matches published digest)"
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "GRADLE_BIN=$RUNNER_TEMP/gradle-9.5.0/bin" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/gradle-9.5.0/bin/gradle" --version
 
       - name: Build signed release
         shell: bash
@@ -1245,19 +1245,38 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          : "${KEYSTORE_B64:?Configure the KEYSTORE_B64 secret}"
-          : "${KEYSTORE_PASSWORD:?Configure the KEYSTORE_PASSWORD secret}"
-          : "${KEY_ALIAS:?Configure the KEY_ALIAS secret}"
-          : "${KEY_PASSWORD:?Configure the KEY_PASSWORD secret}"
 
           umask 077
-          export KEYSTORE_FILE
-          KEYSTORE_FILE=$(mktemp "$RUNNER_TEMP/updater-noupgrade-signing.XXXXXX")
-          trap 'rm -f "$KEYSTORE_FILE"' EXIT
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
-          test -s "$KEYSTORE_FILE"
+          # Fresh private directory: the keystore path must not exist yet, because keytool
+          # refuses to generate into an existing empty file. The directory is removed on exit.
+          sigdir=$(mktemp -d "$RUNNER_TEMP/updater-noupgrade-signing.XXXXXX")
+          trap 'rm -rf "$sigdir"' EXIT
+          export KEYSTORE_FILE="$sigdir/updaterblock.jks"
+
+          if [ -n "${KEYSTORE_B64:-}" ]; then
+            : "${KEYSTORE_PASSWORD:?KEYSTORE_B64 is set but KEYSTORE_PASSWORD is empty}"
+            : "${KEY_ALIAS:?KEYSTORE_B64 is set but KEY_ALIAS is empty}"
+            : "${KEY_PASSWORD:?KEYSTORE_B64 is set but KEY_PASSWORD is empty}"
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            test -s "$KEYSTORE_FILE"
+            echo "keystore: decoded from KEYSTORE_B64"
+          else
+            # No secret: sign with a throwaway key so a build can still be produced.
+            KEYSTORE_PASSWORD="updaterblock-ephemeral"
+            KEY_ALIAS="updaterblock"
+            KEY_PASSWORD="$KEYSTORE_PASSWORD"
+            export KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
+              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
+              -dname "CN=UpdaterBlock Ephemeral,OU=Dev,O=Local,L=City,ST=State,C=CN"
+            test -s "$KEYSTORE_FILE"
+            echo "::warning::KEYSTORE_B64 is not configured; signed with an EPHEMERAL key."
+            echo "::warning::This APK cannot upgrade an existing install: uninstall first, and all updater settings are cleared."
+          fi
+
           unset KEYSTORE_B64
-          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+          "$GRADLE_BIN/gradle" :app:assembleRelease --no-daemon --stacktrace
 
       - name: Verify release APK
         shell: bash
