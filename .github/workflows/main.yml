@@ -1361,22 +1361,55 @@ jobs:
           print('Xposed entry, system updater scope and API 102 metadata verified.')
           PY
 
-          manifest=$("$tools/aapt2" dump xmltree "$apk" --file AndroidManifest.xml)
-          python3 -c '
+          # aapt2 indents nested elements, so attributes are NOT at column 0: an element's
+          # attributes run until the next E:/N: line, which works for nested and flat dumps.
+          manifest_file="$RUNNER_TEMP/manifest-xmltree.txt"
+          "$tools/aapt2" dump xmltree "$apk" --file AndroidManifest.xml > "$manifest_file"
+          python3 - "$manifest_file" <<'PERM'
           import re
           import sys
 
-          text = sys.stdin.read()
-          permissions = re.findall(r"^E: permission \(line=\d+\)\n((?:^A: .*\n?)+)",
-                                   text, re.M)
-          name = "com.example.updaterblock.permission.SET_CONFIG"
-          for permission in permissions:
-              if re.search(r":name\([^\n]+\)=\"" + re.escape(name) + r"\"", permission):
-                  if re.search(r":protectionLevel\([^\n]+\)=\(type 0x1[0-9a-f]\)(?:0x0*2|2)\b", permission):
+          with open(sys.argv[1], encoding='utf-8', errors='replace') as handle:
+              lines = handle.read().splitlines()
+
+          name = 'com.example.updaterblock.permission.SET_CONFIG'
+          name_re = re.compile(r':name\([^)]*\)="' + re.escape(name) + r'"')
+          # protectionLevel=signature is 0x2; accept the decimal rendering too.
+          level_re = re.compile(r':protectionLevel\([^)]*\)=\(type 0x1[0-9a-f]\)(?:0x0*2|2)\b')
+
+          found_name = False
+          for index, line in enumerate(lines):
+              stripped = line.lstrip()
+              if not stripped.startswith('E: permission'):
+                  continue
+              # An element's attributes run until the next element/namespace line. Keying on the
+              # line prefix instead of relative indentation keeps this working whether the dump
+              # is nested (current aapt2) or flat (older aapt/aapt2 builds).
+              body = []
+              for follow in lines[index + 1:]:
+                  follow_stripped = follow.lstrip()
+                  if not follow_stripped:
+                      continue
+                  if follow_stripped.startswith(('E: ', 'N: ')):
                       break
-          else:
-              raise SystemExit("The configuration permission is missing or is not signature-protected.")
-          ' <<< "$manifest"
+                  body.append(follow_stripped)
+              block = '\n'.join(body)
+              if not name_re.search(block):
+                  continue
+              found_name = True
+              if level_re.search(block):
+                  print('configuration permission verified: signature-protected')
+                  raise SystemExit(0)
+
+          print('permission block found' if found_name else 'no <permission> element for SET_CONFIG',
+                file=sys.stderr)
+          print('--- androidmanifest.xml xmltree ---', file=sys.stderr)
+          print('\n'.join(lines), file=sys.stderr)
+          print('--- end xmltree ---', file=sys.stderr)
+          raise SystemExit(
+              'The configuration permission is missing or is not signature-protected.')
+          PERM
+
           sha256sum "$apk"
 
       - name: Upload signed APK
