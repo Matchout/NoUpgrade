@@ -1374,8 +1374,14 @@ jobs:
 
           name = 'com.example.updaterblock.permission.SET_CONFIG'
           name_re = re.compile(r':name\([^)]*\)="' + re.escape(name) + r'"')
-          # protectionLevel=signature is 0x2; accept the decimal rendering too.
-          level_re = re.compile(r':protectionLevel\([^)]*\)=\(type 0x1[0-9a-f]\)(?:0x0*2|2)\b')
+          # Format of an attribute value varies by aapt2 build: some emit
+          # "=(type 0x11)0x2", current ones emit just "=0x00000002". Parse the value
+          # and test the protection base type (low nibble) instead of matching a shape.
+          # Flags such as privileged(0x10) may be OR-ed in, so compare the base type only.
+          level_re = re.compile(
+              r':protectionLevel\([^)]*\)=\s*(?:\(type 0x1[0-9a-f]\)\s*)?'
+              r'(0x[0-9a-fA-F]+|[0-9]+)')
+          LEVEL_SIGNATURE = 0x2
 
           found_name = False
           for index, line in enumerate(lines):
@@ -1397,9 +1403,21 @@ jobs:
               if not name_re.search(block):
                   continue
               found_name = True
-              if level_re.search(block):
+              match = level_re.search(block)
+              if not match:
+                  print('SET_CONFIG <permission> has no protectionLevel attribute',
+                        file=sys.stderr)
+                  continue
+              raw = match.group(1)
+              value = int(raw, 16) if raw.lower().startswith('0x') else int(raw)
+              base = value & 0xF
+              # The stored int is a typeless raw value here, so the base type is checked
+              # directly and a mismatch is reported with the actual number.
+              if base == LEVEL_SIGNATURE:
                   print('configuration permission verified: signature-protected')
                   raise SystemExit(0)
+              print('SET_CONFIG protectionLevel=%s (0x%x), base type 0x%x is not signature (0x2)'
+                    % (raw, value, base), file=sys.stderr)
 
           print('permission block found' if found_name else 'no <permission> element for SET_CONFIG',
                 file=sys.stderr)
