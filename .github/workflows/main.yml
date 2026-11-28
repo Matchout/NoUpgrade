@@ -1289,11 +1289,43 @@ jobs:
           test -s "$apk"
           "$tools/apksigner" verify --verbose --print-certs "$apk"
 
-          badging=$("$tools/aapt2" dump badging "$apk")
-          grep -Fx "sdkVersion:'27'" <<< "$badging"
-          grep -Fx "targetSdkVersion:'35'" <<< "$badging"
-          grep -Fx "uses-permission: name='com.example.updaterblock.permission.SET_CONFIG'" <<< "$badging"
-          grep -F "package: name='com.example.updaterblock' versionCode='$VERSION_CODE' " <<< "$badging"
+          # Capture to a file rather than a variable: no pipe, so nothing can hit SIGPIPE
+          # under `set -o pipefail`, and the full text is available for the failure dump.
+          badging_file="$RUNNER_TEMP/badging.txt"
+          "$tools/aapt2" dump badging "$apk" > "$badging_file"
+          echo "--- aapt2 dump badging ($(wc -l < "$badging_file") lines) ---"
+          sed -n '1,25p' "$badging_file"
+          echo "--- end badging ---"
+          # Assert semantically and print the real output on failure: a bare `grep -Fx` mismatch
+          # exits 1 with no text, which is indistinguishable from an empty badging result.
+          python3 - "$badging_file" "$VERSION_CODE" <<'BADGE'
+          import re
+          import sys
+
+          with open(sys.argv[1], encoding='utf-8', errors='replace') as handle:
+              text = handle.read()
+          version_code = sys.argv[2]
+          # Field spellings differ across aapt2 versions, so match the value, not the label.
+          checks = {
+              "minSdk 27": r"^(?:sdkVersion|minSdkVersion):'27'$",
+              "targetSdk 35": r"^targetSdkVersion:'35'$",
+              "SET_CONFIG permission":
+                  r"^uses-permission(?:-sdk-23)?: name='"
+                  r"com\.example\.updaterblock\.permission\.SET_CONFIG'",
+              "package and versionCode":
+                  r"^package: name='com\.example\.updaterblock' versionCode='"
+                  + re.escape(version_code) + r"'",
+          }
+          missing = [label for label, pattern in checks.items()
+                     if not re.search(pattern, text, re.M)]
+          if missing:
+              print("badging checks failed: " + ", ".join(missing), file=sys.stderr)
+              print("--- actual badging ---", file=sys.stderr)
+              print(text, file=sys.stderr)
+              print("--- end actual badging ---", file=sys.stderr)
+              raise SystemExit(1)
+          print("badging checks passed: sdk/target/package/permission")
+          BADGE
 
           python3 - "$apk" <<'PY'
           import sys
