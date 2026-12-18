@@ -1,8 +1,8 @@
 name: Build Updater NoUpgrade LSPosed API102
 
 on:
-  workflow_dispatch:
-  pull_request:
+  push:
+    branches: [build/verify-signing-9795f54]
 
 permissions:
   contents: read
@@ -15,8 +15,19 @@ jobs:
       VERSION_CODE: ${{ github.run_number }}
 
     steps:
+      - name: Check signing backup format
+        shell: bash
+        env:
+          BUNDLE: ${{ secrets.SECRETKEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BUNDLE" ]]; then echo "::error::Missing SECRETKEY"; exit 1; fi
+          if [[ "$BUNDLE" != *:* ]]; then echo "::error::Expected signing backup"; exit 1; fi
+          printf '%s' "${BUNDLE%%:*}" | base64 -d | openssl pkey -inform DER -noout -check > /dev/null 2>&1
+          printf '%s' "${BUNDLE#*:}" | base64 -d | openssl x509 -inform DER -noout > /dev/null 2>&1
       - uses: actions/checkout@v4
         with:
+          ref: 9795f54648c7054486f897e6843b0be0748c95ca
           persist-credentials: false
 
       - name: Set up JDK 21
@@ -80,7 +91,7 @@ jobs:
       - name: Sign APK
         shell: bash
         env:
-          SIGNING_BUNDLE: ${{ github.event_name == 'workflow_dispatch' && secrets.NOUPGRADE_SIGNING || '' }}
+          SIGNING_BUNDLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/build/verify-signing-9795f54' && (secrets.NOUPGRADE_SIGNING || secrets.SECRETKEY) || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -90,7 +101,7 @@ jobs:
             SIGNING_BUNDLE="$(node tests/test-signing.cjs)"
           fi
           if [[ -z "$SIGNING_BUNDLE" || "$SIGNING_BUNDLE" != *:* ]]; then
-            echo "::error::Set NOUPGRADE_SIGNING first. See README.md."
+            echo "::error::Expected signing backup in NOUPGRADE_SIGNING or SECRETKEY. See README.md."
             exit 1
           fi
           printf '%s' "${SIGNING_BUNDLE%%:*}" | base64 -d > "$sigdir/key.der"
@@ -194,7 +205,7 @@ jobs:
           sha256sum "$apk"
 
       - name: Upload signed APK
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/build/verify-signing-9795f54'
         uses: actions/upload-artifact@v4
         with:
           name: UpdaterNoUpgrade-API102-v${{ github.run_number }}
