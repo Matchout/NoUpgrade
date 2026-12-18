@@ -87,17 +87,14 @@ jobs:
           sigdir=$(mktemp -d "$RUNNER_TEMP/noupgrade.XXXXXX")
           trap 'rm -rf "$sigdir"' EXIT
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            openssl req -x509 -newkey rsa:3072 -nodes -days 2 -subj '/CN=CI test only' \
-              -keyout "$sigdir/temp.pem" -outform DER -out "$sigdir/cert.der" 2>/dev/null
-            openssl pkcs8 -topk8 -nocrypt -in "$sigdir/temp.pem" -outform DER -out "$sigdir/key.der"
-          else
-            if [[ -z "$SIGNING_BUNDLE" || "$SIGNING_BUNDLE" != *:* ]]; then
-              echo "::error::Set NOUPGRADE_SIGNING first. See README.md."
-              exit 1
-            fi
-            printf '%s' "${SIGNING_BUNDLE%%:*}" | base64 -d > "$sigdir/key.der"
-            printf '%s' "${SIGNING_BUNDLE#*:}" | base64 -d > "$sigdir/cert.der"
+            SIGNING_BUNDLE="$(node tests/test-signing.cjs)"
           fi
+          if [[ -z "$SIGNING_BUNDLE" || "$SIGNING_BUNDLE" != *:* ]]; then
+            echo "::error::Set NOUPGRADE_SIGNING first. See README.md."
+            exit 1
+          fi
+          printf '%s' "${SIGNING_BUNDLE%%:*}" | base64 -d > "$sigdir/key.der"
+          printf '%s' "${SIGNING_BUNDLE#*:}" | base64 -d > "$sigdir/cert.der"
           unset SIGNING_BUNDLE
           tools="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0"
           dir=app/build/outputs/apk/release
