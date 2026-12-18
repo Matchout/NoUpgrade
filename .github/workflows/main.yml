@@ -74,47 +74,39 @@ jobs:
           echo "GRADLE_BIN=$RUNNER_TEMP/gradle-9.5.0/bin" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/gradle-9.5.0/bin/gradle" --version
 
-      - name: Build signed release
+      - name: Build unsigned release
+        run: '"$GRADLE_BIN/gradle" :app:assembleRelease --no-daemon --stacktrace'
+
+      - name: Sign APK
         shell: bash
         env:
-          KEYSTORE_B64: ${{ github.event_name == 'workflow_dispatch' && secrets.KEYSTORE_B64 || '' }}
-          KEYSTORE_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.KEYSTORE_PASSWORD || '' }}
-          KEY_ALIAS: ${{ github.event_name == 'workflow_dispatch' && secrets.KEY_ALIAS || '' }}
-          KEY_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.KEY_PASSWORD || '' }}
+          SIGNING_BUNDLE: ${{ github.event_name == 'workflow_dispatch' && secrets.NOUPGRADE_SIGNING || '' }}
         run: |
           set -euo pipefail
-
           umask 077
-          # Fresh private directory: the keystore path must not exist yet, because keytool
-          # refuses to generate into an existing empty file. The directory is removed on exit.
-          sigdir=$(mktemp -d "$RUNNER_TEMP/updater-noupgrade-signing.XXXXXX")
+          sigdir=$(mktemp -d "$RUNNER_TEMP/noupgrade.XXXXXX")
           trap 'rm -rf "$sigdir"' EXIT
-          export KEYSTORE_FILE="$sigdir/updaterblock.jks"
-
-          if [ -n "${KEYSTORE_B64:-}" ]; then
-            : "${KEYSTORE_PASSWORD:?KEYSTORE_B64 is set but KEYSTORE_PASSWORD is empty}"
-            : "${KEY_ALIAS:?KEYSTORE_B64 is set but KEY_ALIAS is empty}"
-            : "${KEY_PASSWORD:?KEYSTORE_B64 is set but KEY_PASSWORD is empty}"
-            printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
-            test -s "$KEYSTORE_FILE"
-            echo "keystore: decoded from KEYSTORE_B64"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            openssl req -x509 -newkey rsa:3072 -nodes -days 2 -subj '/CN=CI test only' \
+              -keyout "$sigdir/temp.pem" -outform DER -out "$sigdir/cert.der" 2>/dev/null
+            openssl pkcs8 -topk8 -nocrypt -in "$sigdir/temp.pem" -outform DER -out "$sigdir/key.der"
           else
-            # No secret: sign with a throwaway key so a build can still be produced.
-            KEYSTORE_PASSWORD="updaterblock-ephemeral"
-            KEY_ALIAS="updaterblock"
-            KEY_PASSWORD="$KEYSTORE_PASSWORD"
-            export KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
-            keytool -genkeypair -v -keystore "$KEYSTORE_FILE" \
-              -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass "$KEYSTORE_PASSWORD" -keypass "$KEY_PASSWORD" \
-              -dname "CN=UpdaterBlock Ephemeral,OU=Dev,O=Local,L=City,ST=State,C=CN"
-            test -s "$KEYSTORE_FILE"
-            echo "::warning::KEYSTORE_B64 is not configured; signed with an EPHEMERAL key."
-            echo "::warning::This APK cannot upgrade an existing install: uninstall the module first."
+            if [[ -z "$SIGNING_BUNDLE" || "$SIGNING_BUNDLE" != *:* ]]; then
+              echo "::error::Set NOUPGRADE_SIGNING first. See README.md."
+              exit 1
+            fi
+            printf '%s' "${SIGNING_BUNDLE%%:*}" | base64 -d > "$sigdir/key.der"
+            printf '%s' "${SIGNING_BUNDLE#*:}" | base64 -d > "$sigdir/cert.der"
           fi
-
-          unset KEYSTORE_B64
-          "$GRADLE_BIN/gradle" :app:assembleRelease --no-daemon --stacktrace
+          unset SIGNING_BUNDLE
+          tools="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0"
+          dir=app/build/outputs/apk/release
+          "$tools/apksigner" sign --key "$sigdir/key.der" --cert "$sigdir/cert.der" \
+            --out "$dir/app-release.apk" "$dir/app-release-unsigned.apk"
+          expected=$(sha256sum "$sigdir/cert.der" | cut -d' ' -f1)
+          "$tools/apksigner" verify --print-certs "$dir/app-release.apk" > "$sigdir/check.txt"
+          grep -Fiq "certificate SHA-256 digest: $expected" "$sigdir/check.txt"
+          echo "Signing certificate SHA-256: $expected" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify release APK
         shell: bash
