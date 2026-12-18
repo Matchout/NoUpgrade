@@ -1,8 +1,8 @@
 name: Build Updater NoUpgrade LSPosed API102
 
 on:
-  workflow_dispatch:
-  pull_request:
+  push:
+    branches: [build/apk-508fb5c]
 
 permissions:
   contents: read
@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 508fb5c435449ae5834faf8ed3f2fefd998628cd
           persist-credentials: false
 
       - name: Set up JDK 21
@@ -75,12 +76,13 @@ jobs:
           "$RUNNER_TEMP/gradle-9.5.0/bin/gradle" --version
 
       - name: Build signed release
+        id: sign
         shell: bash
         env:
-          KEYSTORE_B64: ${{ github.event_name == 'workflow_dispatch' && secrets.KEYSTORE_B64 || '' }}
-          KEYSTORE_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.KEYSTORE_PASSWORD || '' }}
-          KEY_ALIAS: ${{ github.event_name == 'workflow_dispatch' && secrets.KEY_ALIAS || '' }}
-          KEY_PASSWORD: ${{ github.event_name == 'workflow_dispatch' && secrets.KEY_PASSWORD || '' }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 || '' }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || '' }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || '' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
 
@@ -97,8 +99,10 @@ jobs:
             : "${KEY_PASSWORD:?KEYSTORE_B64 is set but KEY_PASSWORD is empty}"
             printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
             test -s "$KEYSTORE_FILE"
+            echo "kind=release" >> "$GITHUB_OUTPUT"
             echo "keystore: decoded from KEYSTORE_B64"
           else
+            echo "kind=temporary-test" >> "$GITHUB_OUTPUT"
             # No secret: sign with a throwaway key so a build can still be produced.
             KEYSTORE_PASSWORD="updaterblock-ephemeral"
             KEY_ALIAS="updaterblock"
@@ -205,9 +209,8 @@ jobs:
           sha256sum "$apk"
 
       - name: Upload signed APK
-        if: github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: UpdaterNoUpgrade-API102-v${{ github.run_number }}
+          name: UpdaterNoUpgrade-${{ steps.sign.outputs.kind }}-API102-v${{ github.run_number }}
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
