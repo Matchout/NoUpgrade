@@ -1,8 +1,8 @@
 name: Build Updater NoUpgrade LSPosed API102
 
 on:
-  workflow_dispatch:
-  pull_request:
+  push:
+    branches: [build/signed-9795f54]
 
 permissions:
   contents: read
@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: 9795f54648c7054486f897e6843b0be0748c95ca
           persist-credentials: false
 
       - name: Set up JDK 21
@@ -80,7 +81,7 @@ jobs:
       - name: Sign APK
         shell: bash
         env:
-          SIGNING_BUNDLE: ${{ github.event_name == 'workflow_dispatch' && secrets.NOUPGRADE_SIGNING || '' }}
+          SIGNING_BUNDLE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/build/signed-9795f54' && secrets.NOUPGRADE_SIGNING || '' }}
         run: |
           set -euo pipefail
           umask 077
@@ -194,7 +195,7 @@ jobs:
           sha256sum "$apk"
 
       - name: Upload signed APK
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/build/signed-9795f54'
         uses: actions/upload-artifact@v4
         with:
           name: UpdaterNoUpgrade-API102-v${{ github.run_number }}
