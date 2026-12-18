@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="module_description">启用后限制系统更新的自动下载、安装和重启。仅放行可识别的手动操作。停用后请重启系统更新进程。</string>
+</resources>
