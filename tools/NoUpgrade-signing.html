@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NoUpgrade · 签名备份</title>
+<style>
+body{margin:9vh auto;padding:0 6vw;max-width:580px;background:#f2f6f7;color:#192d38;font:16px/1.7 system-ui}
+main{background:white;padding:24px;border-radius:18px;border:1px solid #dbe3e7}
+small{color:#166556;font-weight:700;letter-spacing:.08em}
+h1{line-height:1.25;margin:12px 0 24px}
+button,a{display:block;border:none;border-radius:9px;background:#146556;color:white;font:inherit;text-align:center;text-decoration:none;padding:12px 8px;margin:12px 0;width:100%;box-sizing:border-box;cursor:pointer}
+button:disabled{opacity:.55}code,output{overflow-wrap:anywhere}output{display:block;font:14px/1.5 monospace}textarea{width:100%;box-sizing:border-box}p{margin:14px 0}
+</style>
+<main>
+<small>NOUPGRADE / ANDROID</small>
+<h1>创建固定签名</h1>
+<p>仅首次配置时生成一次。已有签名请直接使用原备份，重新生成会导致无法覆盖安装。</p>
+<p>离线运行。密钥只在本页生成，关闭或刷新后会丢失。请将备份保存在加密存储中，切勿上传到仓库、聊天或网盘公开目录。</p>
+<button id="generate">生成 RSA 3072 位签名</button>
+<section id="result" hidden>
+<p>证书 SHA-256</p><output id="digest"></output>
+<a id="save" download="NoUpgrade-signing-private.txt">1　下载未加密的私钥备份</a>
+<p>在 GitHub 的 Actions Secrets 新建 <code>NOUPGRADE_SIGNING</code>，将下方复制的完整内容粘贴到 Secret 栏并保存。也可直接复制备份文件的全文。</p>
+<button id="copy">2　复制 Secret 值</button>
+<textarea id="manual" hidden readonly rows="4" aria-label="手动复制密钥"></textarea>
+<p>保存后请清空剪贴板并关闭本页。</p>
+</section>
+<p role="status" id="status"></p>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const bytes = (...parts) => new Uint8Array(parts.flatMap(p => typeof p === "number" ? [p] : Array.from(p)));
+const ascii = s => new TextEncoder().encode(s);
+const b64 = value => btoa(String.fromCharCode(...new Uint8Array(value)));
+// DER lengths for the small X.509 fields below.
+function der(tag, ...parts) {
+  const body = bytes(...parts), n = body.length;
+  if (n > 65535) throw Error("字段超长");
+  return bytes(tag, n < 128 ? [n] : n < 256 ? [129,n] : [130,n >> 8,n & 255], body);
+}
+const seq = (...p) => der(48, ...p);
+async function generate() {
+  const cryptoApi = window.crypto.subtle;
+  const alg = {name:"RSASSA-PKCS1-v1_5",hash:"SHA-256"};
+  const pair = await cryptoApi.generateKey({...alg,modulusLength:3072,publicExponent:bytes(1,0,1)},true,["sign","verify"]);
+  const publicKey = new Uint8Array(await cryptoApi.exportKey("spki",pair.publicKey));
+  const signatureAlg = seq(der(6,42,134,72,134,247,13,1,1,11),der(5));
+  const name = seq(der(49,seq(der(6,85,4,3),der(12,ascii("NoUpgrade")))));
+  const validity = seq(der(23,ascii("250101000000Z")),der(24,ascii("20760101000000Z")));
+  const serial = der(2,1,crypto.getRandomValues(new Uint8Array(16)));
+  const tbs = seq(serial,signatureAlg,name,validity,name,publicKey);
+  const signature = new Uint8Array(await cryptoApi.sign(alg,pair.privateKey,tbs));
+  if (!await cryptoApi.verify(alg,pair.publicKey,signature,tbs)) throw Error("签名自检失败");
+  const cert = seq(tbs,signatureAlg,der(3,0,signature));
+  const hash = new Uint8Array(await cryptoApi.digest("SHA-256",cert));
+  el("digest").textContent = Array.from(hash,b=>b.toString(16).padStart(2,"0")).join("");
+  const value = b64(await cryptoApi.exportKey("pkcs8",pair.privateKey)) + ":" + b64(cert);
+  el("save").href = URL.createObjectURL(new Blob([value],{type:"text/plain"}));
+  el("copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      el("status").textContent = "已复制，请只粘贴到 GitHub Secret。";
+    } catch {
+      const field = el("manual");
+      field.hidden = false;
+      field.value = value;
+      field.select();
+      el("status").textContent = "请手动复制上方全部内容。";
+    }
+  };
+  el("result").hidden = false;
+  el("generate").hidden = true;
+}
+el("generate").onclick = async () => {
+  el("generate").disabled = true;
+  try { await generate(); }
+  catch { el("status").textContent = "生成失败，请下载 HTML 文件后使用新版 Chrome 或 Edge 打开。"; el("generate").disabled = false; }
+};
+</script>
+</html>

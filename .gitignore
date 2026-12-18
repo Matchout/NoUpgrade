@@ -5,3 +5,6 @@ local.properties
 *.jks
 *.keystore
 *.iml
+NoUpgrade-signing-private*.txt
+*.pk8
+*.p12

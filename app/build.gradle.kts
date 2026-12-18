@@ -14,19 +14,10 @@ android {
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
     }
-    signingConfigs {
-        create("release") {
-            storeFile = providers.environmentVariable("KEYSTORE_FILE").orNull?.let { file(it) }
-            storePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orNull
-            keyAlias = providers.environmentVariable("KEY_ALIAS").orNull
-            keyPassword = providers.environmentVariable("KEY_PASSWORD").orNull
-        }
-    }
     buildTypes {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
