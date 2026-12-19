@@ -8,3 +8,5 @@ local.properties
 NoUpgrade-signing-private*.txt
 *.pk8
 *.p12
+__pycache__/
+*.pyc

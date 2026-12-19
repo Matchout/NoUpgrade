@@ -25,7 +25,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Test update policy
+      - name: Test policy and host reflection
         run: bash tests/run.sh
 
       - name: Set up Android SDK
@@ -38,41 +38,11 @@ jobs:
 
       - name: Install SDK Platform 37 and Build Tools
         shell: bash
-        run: |
-          set -euo pipefail
-          sdkmanager --install "platforms;android-37.0" "build-tools;37.0.0"
-          # API 37 is published only as platforms;android-37.0. Provide the plain android-37
-          # spelling as well so the lookup works whichever hash string the build asks for.
-          # Failure here is non-fatal: compileSdkMinor in the module config is the primary path.
-          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ ! -e "$sdk/platforms/android-37" ] && [ -d "$sdk/platforms/android-37.0" ]; then
-            ln -s "$sdk/platforms/android-37.0" "$sdk/platforms/android-37" \
-              || echo "::warning::could not alias platforms/android-37"
-          fi
-          ls -1 "$sdk/platforms" "$sdk/build-tools"
+        run: bash scripts/ci/setup-sdk.sh
 
       - name: Install Gradle 9.5.0
         shell: bash
-        run: |
-          set -euo pipefail
-          # Fetch the distribution and its published digest from the same official host, then
-          # verify. This avoids depending on an unverifiable gradle-wrapper.jar checksum.
-          url='https://services.gradle.org/distributions/gradle-9.5.0-bin.zip'
-          curl --fail --silent --show-error --location --retry 3 --max-time 300 \
-            "$url" --output "$RUNNER_TEMP/gradle.zip"
-          curl --fail --silent --show-error --location --retry 3 --max-time 60 \
-            "$url.sha256" --output "$RUNNER_TEMP/gradle.zip.sha256"
-          expected=$(tr -d ' \r\n' < "$RUNNER_TEMP/gradle.zip.sha256")
-          test ${#expected} -eq 64
-          actual=$(sha256sum "$RUNNER_TEMP/gradle.zip" | cut -d' ' -f1)
-          if [ "$actual" != "$expected" ]; then
-            echo "Gradle zip digest mismatch: $actual != $expected" >&2
-            exit 1
-          fi
-          echo "gradle-9.5.0-bin.zip sha256=$actual (matches published digest)"
-          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          echo "GRADLE_BIN=$RUNNER_TEMP/gradle-9.5.0/bin" >> "$GITHUB_ENV"
-          "$RUNNER_TEMP/gradle-9.5.0/bin/gradle" --version
+        run: bash scripts/ci/setup-gradle.sh
 
       - name: Build unsigned release
         run: '"$GRADLE_BIN/gradle" :app:assembleRelease --no-daemon --stacktrace'
@@ -81,117 +51,10 @@ jobs:
         shell: bash
         env:
           SIGNING_BUNDLE: ${{ github.event_name == 'workflow_dispatch' && secrets.NOUPGRADE_SIGNING || '' }}
-        run: |
-          set -euo pipefail
-          umask 077
-          sigdir=$(mktemp -d "$RUNNER_TEMP/noupgrade.XXXXXX")
-          trap 'rm -rf "$sigdir"' EXIT
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            SIGNING_BUNDLE="$(node tests/test-signing.cjs)"
-          fi
-          if [[ -z "$SIGNING_BUNDLE" || "$SIGNING_BUNDLE" != *:* ]]; then
-            echo "::error::Set NOUPGRADE_SIGNING first. See README.md."
-            exit 1
-          fi
-          printf '%s' "${SIGNING_BUNDLE%%:*}" | base64 -d > "$sigdir/key.der"
-          printf '%s' "${SIGNING_BUNDLE#*:}" | base64 -d > "$sigdir/cert.der"
-          unset SIGNING_BUNDLE
-          tools="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0"
-          dir=app/build/outputs/apk/release
-          "$tools/apksigner" sign --key "$sigdir/key.der" --cert "$sigdir/cert.der" \
-            --out "$dir/app-release.apk" "$dir/app-release-unsigned.apk"
-          expected=$(sha256sum "$sigdir/cert.der" | cut -d' ' -f1)
-          "$tools/apksigner" verify --print-certs "$dir/app-release.apk" > "$sigdir/check.txt"
-          grep -Fiq "certificate SHA-256 digest: $expected" "$sigdir/check.txt"
-          echo "Signing certificate SHA-256: $expected" >> "$GITHUB_STEP_SUMMARY"
+        run: bash scripts/ci/sign-apk.sh
 
       - name: Verify release APK
-        shell: bash
-        run: |
-          set -euo pipefail
-          apk=app/build/outputs/apk/release/app-release.apk
-          tools="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/37.0.0"
-          test -x "$tools/aapt2"
-          test -s "$apk"
-          "$tools/apksigner" verify --verbose --print-certs "$apk"
-
-          # Capture to a file rather than a variable: no pipe, so nothing can hit SIGPIPE
-          # under `set -o pipefail`, and the full text is available for the failure dump.
-          badging_file="$RUNNER_TEMP/badging.txt"
-          "$tools/aapt2" dump badging "$apk" > "$badging_file"
-          echo "--- aapt2 dump badging ($(wc -l < "$badging_file") lines) ---"
-          sed -n '1,25p' "$badging_file"
-          echo "--- end badging ---"
-          # Assert semantically and print the real output on failure: a bare `grep -Fx` mismatch
-          # exits 1 with no text, which is indistinguishable from an empty badging result.
-          python3 - "$badging_file" "$VERSION_CODE" <<'BADGE'
-          import re
-          import sys
-
-          with open(sys.argv[1], encoding='utf-8', errors='replace') as handle:
-              text = handle.read()
-          version_code = sys.argv[2]
-          # Field spellings differ across aapt2 versions, so match the value, not the label.
-          checks = {
-              "minSdk 27": r"^(?:sdkVersion|minSdkVersion):'27'$",
-              "targetSdk 35": r"^targetSdkVersion:'35'$",
-              "package and versionCode":
-                  r"^package: name='com\.example\.updaterblock' versionCode='"
-                  + re.escape(version_code) + r"'",
-          }
-          missing = [label for label, pattern in checks.items()
-                     if not re.search(pattern, text, re.M)]
-          if missing:
-              print("badging checks failed: " + ", ".join(missing), file=sys.stderr)
-              print("--- actual badging ---", file=sys.stderr)
-              print(text, file=sys.stderr)
-              print("--- end actual badging ---", file=sys.stderr)
-              raise SystemExit(1)
-          if "SET_CONFIG" in text or "launchable-activity:" in text:
-              raise SystemExit("Unexpected configuration permission or launcher")
-          print("Headless APK checks passed")
-          BADGE
-
-          python3 - "$apk" <<'PY'
-          import sys
-          from zipfile import ZipFile
-
-          root = 'META-INF/xposed/'
-          expected_lists = {
-              'java_init.list': ['com.example.updaterblock.MainModule'],
-              'scope.list': ['com.android.updater'],
-          }
-          expected_props = {
-              'minApiVersion': '102',
-              'targetApiVersion': '102',
-              'staticScope': 'true',
-              'autoHotReload': 'false',
-              'exceptionMode': 'protective',
-          }
-          with ZipFile(sys.argv[1]) as apk:
-              files = apk.namelist()
-              for name in (*expected_lists, 'module.prop'):
-                  if files.count(root + name) != 1:
-                      raise SystemExit(f'Expected exactly one APK entry: {root + name}')
-              for name, expected in expected_lists.items():
-                  actual = apk.read(root + name).decode('utf-8').splitlines()
-                  if actual != expected:
-                      raise SystemExit(f'Unexpected {name}: {actual}')
-              properties = dict(
-                  line.split('=', 1) for line in apk.read(root + 'module.prop').decode('utf-8').splitlines()
-                  if line and not line.startswith('#')
-              )
-              if properties != expected_props:
-                  raise SystemExit(f'Unexpected module.prop: {properties}')
-          print('Xposed entry, system updater scope and API 102 metadata verified.')
-          PY
-          manifest_file="$RUNNER_TEMP/manifest-xmltree.txt"
-          "$tools/aapt2" dump xmltree "$apk" --file AndroidManifest.xml > "$manifest_file"
-          if grep -Eq 'E: (activity|activity-alias|receiver|service|provider)( |$)|SET_CONFIG' "$manifest_file"; then
-            echo "Unexpected manifest component or permission" >&2
-            exit 1
-          fi
-          sha256sum "$apk"
+        run: python3 scripts/ci/verify_apk.py
 
       - name: Upload signed APK
         if: github.event_name == 'workflow_dispatch'
